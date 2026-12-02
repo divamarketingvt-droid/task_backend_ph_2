@@ -357,6 +357,15 @@ const meetingSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+
+    // Meeting scheduled from the task form → the task it belongs to
+    task: {
+      taskId: { type: mongoose.Schema.Types.ObjectId, ref: "Task", default: null },
+      taskGroupId: { type: mongoose.Schema.Types.ObjectId, default: null },
+      taskNo: { type: Number, default: null },
+      referenceId: { type: String, default: "" },
+      name: { type: String, default: "" },
+    },
   },
   { timestamps: true }
 );

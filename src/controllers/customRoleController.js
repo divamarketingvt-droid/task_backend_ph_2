@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import CustomRole from "../models/CustomRole.js";
 import User from "../models/User.js";
 import { ROLE_LABELS } from "../config/permissions.js";
+import { ensureBuiltInRoles } from "../services/builtInRoleService.js";
 
 const orgOf = (req) => {
   if (req.user.role !== "SuperAdmin") return req.adminId;
@@ -16,6 +17,8 @@ const shape = (r, users = 0) => ({
   description: r.description,
   baseRole: r.baseRole,
   baseRoleLabel: ROLE_LABELS[r.baseRole],
+  builtIn: Boolean(r.builtIn),
+  rank: r.rank ?? 100,
   hasOwnPermissions: Boolean(r.permissions),
   users,
   createdAt: r.createdAt,
@@ -24,7 +27,7 @@ const shape = (r, users = 0) => ({
 const clean = (body) => ({
   name: String(body.name || "").trim(),
   description: String(body.description || "").trim(),
-  baseRole: body.baseRole === "Manager" ? "Manager" : "User",
+  baseRole: ["Leadership", "Manager"].includes(body.baseRole) ? body.baseRole : "User",
 });
 
 // GET /api/custom-roles[?adminId=] — roles of my organization (+ user counts)
@@ -35,7 +38,8 @@ export const listCustomRoles = async (req, res) => {
       // SuperAdmin without an org selected → every org's roles (labelled)
       if (req.user.role !== "SuperAdmin") return res.json({ success: true, data: [] });
     }
-    const roles = await CustomRole.find(orgId ? { admin_id: orgId } : {}).sort({ name: 1 }).lean();
+    if (orgId) await ensureBuiltInRoles(orgId);
+    const roles = await CustomRole.find(orgId ? { admin_id: orgId } : {}).sort({ rank: 1, name: 1 }).lean();
     const counts = await User.aggregate([
       { $match: { customRole: { $in: roles.map((r) => r._id) } } },
       { $group: { _id: "$customRole", n: { $sum: 1 } } },
@@ -50,23 +54,12 @@ export const listCustomRoles = async (req, res) => {
   }
 };
 
-// POST /api/custom-roles { name, description, baseRole }
+// POST /api/custom-roles — the roles are fixed (MD, CEO, Manager, … Intern): no new ones
 export const createCustomRole = async (req, res) => {
-  try {
-    const orgId = orgOf(req);
-    if (!orgId) return res.status(400).json({ success: false, message: "Select the organization (Admin) for this role." });
-    const data = clean(req.body);
-    if (!data.name) return res.status(400).json({ success: false, message: "Role name is required." });
-    if (["superadmin", "super admin", "admin"].includes(data.name.toLowerCase())) {
-      return res.status(400).json({ success: false, message: `"${data.name}" is reserved. Choose another name.` });
-    }
-    const role = await CustomRole.create({ ...data, admin_id: orgId, createdBy: req.user._id });
-    res.status(201).json({ success: true, message: `Role "${role.name}" created`, data: shape(role) });
-  } catch (err) {
-    if (err.code === 11000) return res.status(409).json({ success: false, message: "A role with this name already exists." });
-    if (err.name === "ValidationError") return res.status(400).json({ success: false, message: err.message });
-    res.status(500).json({ success: false, message: err.message });
-  }
+  return res.status(403).json({
+    success: false,
+    message: "Roles are fixed: MD, CEO, Manager, Assistant Manager, TL, Assistant TL, Senior Executive, Executive, Trainee and Intern. New roles cannot be added.",
+  });
 };
 
 const findOwn = async (req, res) => {
@@ -88,6 +81,10 @@ export const updateCustomRole = async (req, res) => {
     if (!role) return;
     const data = clean({ ...role.toObject(), ...req.body });
     if (!data.name) return res.status(400).json({ success: false, message: "Role name is required." });
+    // MD, CEO, … Intern: only the description can change
+    if (role.builtIn && (data.name !== role.name || data.baseRole !== role.baseRole)) {
+      return res.status(400).json({ success: false, message: `"${role.name}" is a standard role — its name and level cannot be changed.` });
+    }
     const baseChanged = data.baseRole !== role.baseRole;
     Object.assign(role, data);
     await role.save();
@@ -105,6 +102,9 @@ export const deleteCustomRole = async (req, res) => {
   try {
     const role = await findOwn(req, res);
     if (!role) return;
+    if (role.builtIn) {
+      return res.status(400).json({ success: false, message: `"${role.name}" is a standard role and cannot be deleted.` });
+    }
     const inUse = await User.countDocuments({ customRole: role._id });
     if (inUse) {
       return res.status(409).json({

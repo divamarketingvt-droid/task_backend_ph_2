@@ -18,6 +18,7 @@
 //     so nobody can create tasks by faking a colleague's From address
 //   • automatic mail (out-of-office, mailing lists, bounces) is ignored, so there are no loops
 //   • every email is processed once (Message-ID is remembered)
+import { nextTaskNo } from "./taskNumberService.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -364,6 +365,7 @@ export const processInboundEmail = async (mail) => {
           { from: null, to: "To Do", changedBy: sender._id, changedByName: sender.name, note: "Created from email" },
         ],
       };
+      base.taskNo = await nextTaskNo(orgId); // Task7 — the same for every copy
       created = await Task.insertMany(users.map((u) => ({ ...base, assignedTo: u._id })));
     } catch (err) {
       await removeUnreferencedFiles(saved.map((a) => a.filename));

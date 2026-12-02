@@ -5,7 +5,7 @@ import { startMeetingReminderJob } from "./jobs/meetingReminderJob.js";
 import { startTaskReminderJob } from "./jobs/taskReminderJob.js";
 import { startChatExpiryJob } from "./jobs/chatExpiryJob.js";
 import { startEmailTaskInboxJob } from "./jobs/emailTaskInboxJob.js";
-import { backfillReferenceIds } from "./services/referenceIdService.js";
+import { backfillReferenceIds, backfillTaskNumbers } from "./services/referenceIdService.js";
 import { resumeInterruptedTranscriptions } from "./services/transcriptionService.js";
 import { startTelegramBot } from "./services/telegram/telegramBot.js";
 
@@ -43,6 +43,10 @@ mongoose
           }
         })
         .catch((e) => console.error("Reference ID backfill failed:", e.message));
+      // older tasks get a task number (Task1, Task2…) and their subtasks Task1.1… — reference IDs stay as they are
+      backfillTaskNumbers()
+        .then(({ numbered }) => numbered && console.log(`✅ Task numbers: ${numbered} older task(s) numbered`))
+        .catch((e) => console.error("Task number backfill failed:", e.message));
       resumeInterruptedTranscriptions().catch((e) => console.error("Transcription resume failed:", e.message));
     });
   })

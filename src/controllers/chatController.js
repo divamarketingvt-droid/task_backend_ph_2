@@ -1,4 +1,5 @@
 
+import { withPresence } from "../services/presenceService.js";
 import mongoose from "mongoose";
 import User from "../models/User.js";
 import Department from "../models/Department.js";
@@ -249,14 +250,14 @@ export const getChatUsers = async (req, res) => {
     }
 
     const users = await User.find(userFilter)
-      .select("_id name email phone department role status")
+      .select("_id name email phone department role status lastSeenAt")
       .sort({ name: 1 })
       .lean();
 
     return res.status(200).json({
       success: true,
       count: users.length,
-      users,
+      users: users.map(withPresence),
     });
   } catch (error) {
     console.error("getChatUsers:", error);
@@ -556,7 +557,7 @@ export const getConversations = async (req, res) => {
     );
 
     const conversations = await Conversation.find(accessFilter)
-      .populate("participants", "name email department role status")
+      .populate("participants", "name email department role status lastSeenAt")
       .populate("department", "name description")
       .populate({
         path: "lastMessage",
@@ -596,6 +597,7 @@ export const getConversations = async (req, res) => {
     const now = Date.now();
     const result = visibleConversations.map((conversation) => ({
       ...conversation,
+      participants: (conversation.participants || []).map(withPresence),
       lastMessage:
         conversation.lastMessage?.expiresAt && new Date(conversation.lastMessage.expiresAt).getTime() <= now
           ? null

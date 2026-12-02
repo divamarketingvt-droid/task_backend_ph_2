@@ -4,7 +4,7 @@ import multer from "multer";
 import { readCSV } from "../utils/csv.js";
 import Task, { TASK_PRIORITIES } from "../models/Task.js";
 import User from "../models/User.js";
-import { MEMBER_ROLES } from "../config/permissions.js";
+import { ASSIGNABLE_ROLES } from "../config/permissions.js";
 import { hasPermission } from "../middleware/permissionMiddleware.js";
 import { notifyTaskAssigned, notifyTaskReassigned } from "../services/taskNotificationService.js";
 import path from "path";
@@ -86,7 +86,7 @@ const shapeItem = (item, req) => {
       assignedAt: a.assignedAt,
     }));
   json.assignedCount = visible.length;
-  // template files — downloaded through the Task Bank (same visibility as the template)
+  // template files — downloaded through the TaskHub (same visibility as the template)
   json.attachments = (json.attachments || []).map((a) => ({
     name: a.name,
     size: a.size,
@@ -114,8 +114,8 @@ const resolveAssignees = async (req, inputs, department) => {
   if (!isSuper && !req.adminId) throw new AssignError("Your account is not linked to an organization", 403);
 
   const scope = isSuper
-    ? { role: { $in: MEMBER_ROLES } }
-    : { role: { $in: MEMBER_ROLES }, $or: [{ admin_id: req.adminId }, { createdBy: req.adminId, admin_id: null }] };
+    ? { role: { $in: ASSIGNABLE_ROLES } }
+    : { role: { $in: ASSIGNABLE_ROLES }, $or: [{ admin_id: req.adminId }, { createdBy: req.adminId, admin_id: null }] };
 
   const users = [];
   for (const input of inputs) {
@@ -464,7 +464,7 @@ export const assignItem = async (req, res) => {
               to: "To Do",
               changedBy: req.user._id,
               changedByName: actorName,
-              note: `Assigned from Task Bank: ${item.title}`,
+              note: `Assigned from TaskHub: ${item.title}`,
             },
           ],
         })
@@ -685,7 +685,7 @@ export const importItems = async (req, res) => {
           errors.push("Duplicate of an earlier row in this file");
         } else if (taken.has(key)) {
           state = "duplicate";
-          errors.push("A Task Bank item with this title already exists");
+          errors.push("A TaskHub item with this title already exists");
         }
         seen.add(key);
       }

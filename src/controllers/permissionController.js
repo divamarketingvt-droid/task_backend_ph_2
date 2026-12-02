@@ -11,7 +11,16 @@ import {
   sanitizePermissions,
   isSubset,
   countPermissions,
+  viewOnly,
 } from "../config/permissions.js";
+import { ensureBuiltInRoles } from "../services/builtInRoleService.js";
+
+// The organization whose roles are shown: App Admin → their own; MD / CEO → theirs (to look at)
+const orgAdminOf = async (req) =>
+  req.user.role === "Admin" ? req.user : User.findById(req.adminId).select("permissions role").lean();
+
+// MD / CEO level never gets more than view (whatever is sent)
+const capFor = (baseRole, permissions) => (baseRole === "Leadership" ? viewOnly(permissions) : permissions);
 import {
   getAdminPermissions,
   getOrgRolePermissions,
@@ -60,13 +69,16 @@ export const getMyPermissions = (req, res) => {
 // Admin → his org's Manager/User role configuration + real user counts
 export const getOrgRoles = async (req, res) => {
   try {
-    const adminId = req.user._id;
-    const grantable = getAdminPermissions(req.user);
+    const admin = await orgAdminOf(req);
+    if (!admin) return res.status(404).json({ success: false, message: "Organization not found" });
+    const adminId = admin._id;
+    const grantable = getAdminPermissions(admin);
+    await ensureBuiltInRoles(adminId);
 
     const roles = await Promise.all(
       MEMBER_ROLES.map(async (role) => {
         const saved = await RolePermission.findOne({ admin_id: adminId, role }).lean();
-        const permissions = await getOrgRolePermissions(adminId, role);
+        const permissions = capFor(role, await getOrgRolePermissions(adminId, role));
         const [users, activeUsers] = await Promise.all([
           User.countDocuments({ ...orgMemberFilter(adminId), role }),
           User.countDocuments({ ...orgMemberFilter(adminId), role, status: "Active" }),
@@ -77,6 +89,7 @@ export const getOrgRoles = async (req, res) => {
           permissions,
           permissionCount: countPermissions(permissions),
           isCustomized: Boolean(saved),
+          viewOnly: role === "Leadership",
           updatedAt: saved?.updatedAt || null,
           users,
           activeUsers,
@@ -85,13 +98,14 @@ export const getOrgRoles = async (req, res) => {
     );
 
     // Organization-defined roles (own permissions, or inherited from their base role)
-    const customs = await CustomRole.find({ admin_id: adminId }).sort({ name: 1 }).lean();
+    const customs = await CustomRole.find({ admin_id: adminId }).sort({ rank: 1, name: 1 }).lean();
     const baseByRole = Object.fromEntries(roles.map((r) => [r.role, r.permissions]));
     const customRoles = await Promise.all(
       customs.map(async (c) => {
-        const permissions = c.permissions
-          ? sanitizePermissions(c.permissions, baseByRole[c.baseRole])
-          : baseByRole[c.baseRole];
+        const permissions = capFor(
+          c.baseRole,
+          c.permissions ? sanitizePermissions(c.permissions, baseByRole[c.baseRole]) : baseByRole[c.baseRole]
+        );
         const [users, activeUsers] = await Promise.all([
           User.countDocuments({ customRole: c._id }),
           User.countDocuments({ customRole: c._id, status: "Active" }),
@@ -102,6 +116,8 @@ export const getOrgRoles = async (req, res) => {
           label: c.name,
           description: c.description,
           baseRole: c.baseRole,
+          builtIn: Boolean(c.builtIn),
+          viewOnly: c.baseRole === "Leadership",
           permissions,
           permissionCount: countPermissions(permissions),
           isCustomized: Boolean(c.permissions),
@@ -129,7 +145,7 @@ export const updateOrgRole = async (req, res) => {
       });
     }
 
-    const permissions = sanitizePermissions(req.body.permissions);
+    const permissions = capFor(role, sanitizePermissions(req.body.permissions));
     const grantable = getAdminPermissions(req.user);
 
     // ⭐ An Admin can never grant something he does not have himself
@@ -268,7 +284,7 @@ export const updateCustomRolePermissions = async (req, res) => {
       return res.json({ success: true, message: `"${role.name}" now uses the ${role.baseRole} permissions` });
     }
 
-    const permissions = sanitizePermissions(req.body.permissions);
+    const permissions = capFor(role.baseRole, sanitizePermissions(req.body.permissions));
     if (!isSubset(permissions, getAdminPermissions(req.user))) {
       return res.status(403).json({
         success: false,
@@ -294,7 +310,9 @@ export const updateCustomRolePermissions = async (req, res) => {
 // GET /api/permissions/users — every member of my organization with their access
 export const getIndividualAccess = async (req, res) => {
   try {
-    const members = await User.find({ ...orgMemberFilter(req.user._id), role: { $in: MEMBER_ROLES } })
+    const admin = await orgAdminOf(req);
+    if (!admin) return res.status(404).json({ success: false, message: "Organization not found" });
+    const members = await User.find({ ...orgMemberFilter(admin._id), role: { $in: MEMBER_ROLES } })
       .select("permissions name email department role status customRole admin_id createdBy")
       .populate("customRole", "name")
       .sort({ name: 1 });
@@ -303,7 +321,7 @@ export const getIndividualAccess = async (req, res) => {
       members.map(async (m) => {
         const doc = m.toObject();
         doc.customRole = m.customRole?._id || null;
-        if (!doc.admin_id) doc.admin_id = req.user._id; // legacy accounts
+        if (!doc.admin_id) doc.admin_id = admin._id; // legacy accounts
         const [effective, fromRole] = await Promise.all([resolvePermissions(doc), resolveRolePermissions(doc)]);
         return {
           _id: m._id,
@@ -320,7 +338,7 @@ export const getIndividualAccess = async (req, res) => {
         };
       })
     );
-    res.json({ success: true, data: { users: data, grantable: getAdminPermissions(req.user) } });
+    res.json({ success: true, data: { users: data, grantable: getAdminPermissions(admin) } });
   } catch (error) {
     console.error("Get Individual Access Error:", error);
     res.status(500).json({ success: false, message: "Failed to load individual access" });
@@ -346,7 +364,7 @@ export const updateIndividualAccess = async (req, res) => {
       return res.json({ success: true, message: `${member.name} now uses the permissions of their role` });
     }
 
-    const permissions = sanitizePermissions(req.body.permissions);
+    const permissions = capFor(member.role, sanitizePermissions(req.body.permissions));
     if (!isSubset(permissions, getAdminPermissions(req.user))) {
       return res.status(403).json({
         success: false,

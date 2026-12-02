@@ -14,7 +14,7 @@
 // // ---------- ALL MODULES ----------
 // export const MODULES = [
 //   { id: "tasks",    label: "Tasks",     path: "/tasks",     icon: ClipboardCheck },
-//   { id: "taskbank", label: "Task Bank", path: "/task-bank", icon: Database },
+//   { id: "taskbank", label: "TaskHub", path: "/task-bank", icon: Database },
 //   { id: "calendar", label: "Calendar",  path: "/calendar",  icon: CalendarDays },
 //   { id: "mom",      label: "MOM",       path: "/mom",       icon: FileText },
 //   { id: "chat",     label: "Chat",      path: "/chat",      icon: MessageCircle },
@@ -33,7 +33,7 @@
 //   },
 //   {
 //     id: "taskbank",
-//     title: "Task Bank",
+//     title: "TaskHub",
 //     icon: Database,
 //     description: "Manage reusable task templates",
 //     permissions: ["Create Templates", "View Templates", "Edit Templates", "Delete Templates", "Import Templates"],

@@ -33,7 +33,7 @@ export const createdInOrg = (req, field = "createdBy") =>
 // its creator, one of its attendees (by account or email), or the organization's Admin.
 export const meetingAccess = (req) => {
   const org = createdInOrg(req);
-  if (!req.user || ["Admin", "SuperAdmin"].includes(req.user.role)) return org;
+  if (!req.user || ["Admin", "SuperAdmin", "Leadership"].includes(req.user.role)) return org;
   const email = String(req.user.email || "").trim().toLowerCase();
   return {
     ...org,

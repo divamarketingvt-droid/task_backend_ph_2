@@ -3,7 +3,10 @@
 //   POST /api/task-email/:token/view     → "viewed" (sent by the page's script, not by mail scanners)
 //   POST /api/task-email/:token/status   { status, note } → update the status (same rules as the app)
 // Errors never use 401 — the frontend treats 401 as "log out".
+import { taskCode } from "../services/taskNumberService.js";
 import Task from "../models/Task.js";
+import { dependencyBlock } from "../services/taskDependencyService.js";
+import { createNextOccurrence } from "../services/recurringService.js";
 import User from "../models/User.js";
 import Notification from "../models/Notification.js";
 import { emitToUser } from "../socket/realtime.js";
@@ -40,6 +43,7 @@ const summary = async (task, user) => {
     id: task._id,
     name: task.name,
     referenceId: task.referenceId || "",
+    taskCode: taskCode(task.taskNo),
     description: task.description || "",
     priority: task.priority || "Medium",
     department: task.departments?.length ? task.departments.join(", ") : task.department || "",
@@ -133,6 +137,12 @@ export const updateEmailTaskStatus = async (req, res) => {
       });
     }
 
+    // Dependency: Review / Completed only after every subtask is completed
+    const blocked = await dependencyBlock(task, status);
+    if (blocked) {
+      return res.status(409).json({ success: false, message: blocked, data: await summary(task, user) });
+    }
+
     const from = task.status;
     const now = new Date();
     task.status = status;
@@ -151,6 +161,8 @@ export const updateEmailTaskStatus = async (req, res) => {
       lastUpdateAt: now,
     };
     await task.save();
+    // Recurring: completed → the next one is created for the next period
+    if (status === "Completed") await createNextOccurrence(task, { _id: user._id, name: user.name });
 
     // Same notification as an update in the app (dashboard + email to the assigner)
     notifyStatusChanged(task, { _id: user._id, name: user.name }, from, status);

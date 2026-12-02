@@ -18,10 +18,13 @@ const loadCustomRole = async (customRoleId, orgId) => {
   }
   return role;
 };
-import { MEMBER_ROLES, ROLE_LABELS } from "../config/permissions.js";
+import { MEMBER_ROLES, ASSIGNABLE_ROLES, ROLE_LABELS } from "../config/permissions.js";
 import { hasPermission } from "../middleware/permissionMiddleware.js";
 import { orgMemberFilter, assignableRolesFor } from "./permissionController.js";
 import { issueVerification, applyAdminPassword, manualLink } from "./accountController.js";
+import { standardRoleFor, ensureBuiltInRoles } from "../services/builtInRoleService.js";
+
+const NOT_STANDARD = "Pick one of the standard roles (MD, CEO, Manager, Assistant Manager, TL, Assistant TL, Senior Executive, Executive, Trainee or Intern).";
 
 // Message suffix telling the admin whether the verification email went out
 const emailNote = (email) =>
@@ -195,6 +198,11 @@ export const createUser = async (req, res) => {
     } catch (err) {
       return res.status(err.status || 400).json({ success: false, message: err.message });
     }
+    // ⭐ Roles are fixed: only the standard titles; a bare level gets its default title
+    if (customRole && !customRole.builtIn) {
+      return res.status(400).json({ success: false, message: NOT_STANDARD });
+    }
+    if (!customRole && MEMBER_ROLES.includes(role)) customRole = await standardRoleFor(orgId, role);
     if (customRole) {
       if (req.user.role === "Manager" && customRole.baseRole !== "User") {
         return res.status(403).json({ success: false, message: "You can only give Team Member level roles" });
@@ -229,7 +237,7 @@ export const createUser = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `${ROLE_LABELS[role]} created successfully.` + emailNote(mail),
+      message: `${customRole?.name || ROLE_LABELS[role]} created successfully.` + emailNote(mail),
       emailSent: mail.sent,
       ...manualLink(mail),
       data: {
@@ -285,6 +293,7 @@ export const getAllUsers = async (req, res) => {
     } else {
       // Admin / Manager (with users.view) → ONLY his org's members ← DATA ISOLATION
       filter = { ...orgMemberFilter(req.adminId), role: { $in: MEMBER_ROLES } };
+      await ensureBuiltInRoles(req.adminId); // everyone shows one of the standard roles
     }
 
     const users = await User.find(filter)
@@ -448,18 +457,22 @@ export const updateUser = async (req, res) => {
     let customRoleUpdate;
     if (req.body.customRoleId !== undefined && existingUser.role !== "Admin") {
       if (!req.body.customRoleId) {
-        customRoleUpdate = null;
+        // roles are fixed: no title → the default title of the (new) level
+        const level = MEMBER_ROLES.includes(role) ? role : existingUser.role;
+        const std = await standardRoleFor(existingUser.admin_id || existingUser.createdBy, level);
+        customRoleUpdate = std?._id || null;
       } else {
         try {
           const cr = await loadCustomRole(req.body.customRoleId, existingUser.admin_id || existingUser.createdBy);
+          if (!cr.builtIn) return res.status(400).json({ success: false, message: NOT_STANDARD });
           customRoleUpdate = cr._id;
           role = cr.baseRole;
         } catch (err) {
           return res.status(err.status || 400).json({ success: false, message: err.message });
         }
       }
-      if (String(customRoleUpdate || "") !== String(existingUser.customRole || "") && !hasPermission(req, "users", "assign")) {
-        return res.status(403).json({ success: false, message: "Access denied. You do not have permission to change roles." });
+      if (String(customRoleUpdate || "") !== String(existingUser.customRole || "") && !["Admin", "SuperAdmin"].includes(req.user.role)) {
+        return res.status(403).json({ success: false, message: "Only the App Admin or Super Admin can change roles." });
       }
     }
 
@@ -475,10 +488,11 @@ export const updateUser = async (req, res) => {
 
     // ⭐ ROLE CHANGE — needs users.assign + an allowed target role
     if (role !== undefined && role !== existingUser.role) {
-      if (!hasPermission(req, "users", "assign")) {
+      // giving access is for the App Admin and the Super Admin only
+      if (!["Admin", "SuperAdmin"].includes(req.user.role)) {
         return res.status(403).json({
           success: false,
-          message: "Access denied. You do not have permission to change roles.",
+          message: "Only the App Admin or Super Admin can change roles.",
         });
       }
       if (String(existingUser._id) === String(req.user._id)) {
@@ -512,6 +526,11 @@ export const updateUser = async (req, res) => {
           message: emailConflictMessage(emailTaken, req, req.adminId || existingUser.admin_id),
         });
       }
+    }
+
+    // level changed without a title → that level's default title (roles are fixed)
+    if (role !== undefined && role !== existingUser.role && customRoleUpdate === undefined && MEMBER_ROLES.includes(role)) {
+      customRoleUpdate = (await standardRoleFor(existingUser.admin_id || existingUser.createdBy, role))?._id || null;
     }
 
     const updateFields = {};
@@ -634,17 +653,17 @@ export const getAssignableUsers = async (req, res) => {
     // Anyone without tasks.assign can only see himself (self-assigned tasks)
     if (!hasPermission(req, "tasks", "assign") && !hasPermission(req, "taskbank", "assign")) {
       const me = await User.findById(req.user._id).select("name email department role").lean();
-      return res.status(200).json({ success: true, data: MEMBER_ROLES.includes(me?.role) ? [me] : [] });
+      return res.status(200).json({ success: true, data: ASSIGNABLE_ROLES.includes(me?.role) ? [me] : [] });
     }
 
     let filter;
     if (req.user.role === "SuperAdmin") {
-      filter = { role: { $in: MEMBER_ROLES }, status: "Active" };
+      filter = { role: { $in: ASSIGNABLE_ROLES }, status: "Active" };
       if (validateObjectId(req.query.adminId)) {
         filter = { ...orgMemberFilter(req.query.adminId), ...filter };
       }
     } else {
-      filter = { ...orgMemberFilter(req.adminId), role: { $in: MEMBER_ROLES }, status: "Active" };
+      filter = { ...orgMemberFilter(req.adminId), role: { $in: ASSIGNABLE_ROLES }, status: "Active" };
     }
 
     const users = await User.find(filter)

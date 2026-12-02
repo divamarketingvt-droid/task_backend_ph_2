@@ -6,7 +6,7 @@ import { telegramNotificationDoc } from "../services/telegram/telegramNotify.js"
 // In-app notifications (dashboard panel). Emails are sent alongside when allowed.
 export const NOTIFICATION_TYPES = [
   "task_assigned", "task_reassigned", "task_reminder", "task_overdue", "task_status",
-  "task_completed", "task_rework", "task_subtask", "task_viewed", "task_comment",
+  "task_completed", "task_rework", "task_subtask", "task_spoc", "task_viewed", "task_comment",
   "support_ticket", "support_reply",
 ];
 

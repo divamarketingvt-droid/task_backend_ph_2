@@ -44,9 +44,9 @@ const defaultFaqs = [
       "Create or open a task and select the required user from the Assignee field. The assigned user will then see the task in their task workspace.",
   },
   {
-    question: "What is the Task Bank?",
+    question: "What is the TaskHub?",
     answer:
-      "Task Bank is a reusable repository where you can save task ideas and templates. Saved templates can later be assigned as real tasks.",
+      "TaskHub is a reusable repository where you can save task ideas and templates. Saved templates can later be assigned as real tasks.",
   },
   {
     question: "How do I manage users?",

@@ -8,6 +8,7 @@ import {
   sanitizePermissions,
   intersectPermissions,
   can,
+  viewOnly,
 } from "../config/permissions.js";
 
 // What an Admin account may use (and grant). Set by SuperAdmin; null → everything.
@@ -32,7 +33,8 @@ export const resolveRolePermissions = async (user) => {
     getOrgRolePermissions(user.admin_id, user.role),
     user.customRole ? CustomRole.findOne({ _id: user.customRole, admin_id: user.admin_id }).lean() : null,
   ]);
-  return custom?.permissions ? sanitizePermissions(custom.permissions, basePerms) : basePerms;
+  const perms = custom?.permissions ? sanitizePermissions(custom.permissions, basePerms) : basePerms;
+  return user.role === "Leadership" ? viewOnly(perms) : perms;
 };
 
 export const resolvePermissions = async (user) => {
@@ -52,7 +54,9 @@ export const resolvePermissions = async (user) => {
 
   // A member whose organization no longer exists gets nothing.
   if (!admin || admin.role !== "Admin") return sanitizePermissions({});
-  return intersectPermissions(rolePerms, getAdminPermissions(admin));
+  const effective = intersectPermissions(rolePerms, getAdminPermissions(admin));
+  // ⭐ MD / CEO: view only, whatever was saved for them
+  return user.role === "Leadership" ? viewOnly(effective) : effective;
 };
 
 // Any ONE of several [module, action] pairs is enough

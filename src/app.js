@@ -18,6 +18,7 @@ import taskCalendarRoutes from "./routes/taskCalendar.js";
 import meetingRoutes from "./routes/MeetingRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
 import reportRoutes from "./routes/reportRoutes.js";
+import feedbackRoutes from "./routes/feedbackRoutes.js";
 import supportRoutes from "./routes/supportRoutes.js";
 import permissionRoutes from "./routes/permissionRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
@@ -34,6 +35,7 @@ import { authorize } from "./middleware/role.js";
 
 import { authenticate } from "./middleware/auth.js";
 import { attachScope } from "./middleware/scopeMiddleware.js";
+import { leadershipReadOnly } from "./middleware/leadershipReadOnly.js";
 import { attachOrgUsers } from "./middleware/orgScope.js";
 import { attachPermissions, permissionByMethod, requirePermission } from "./middleware/permissionMiddleware.js";
 import { registerChatSocket } from "./socket/Chatsocket.js";
@@ -167,7 +169,7 @@ app.get("/oauth2callback", oauthCallback);
 
 // ==================== PROTECTED ROUTES ====================
 // Every protected request: authenticate → data scope → effective permissions
-const protect = [authenticate, attachScope, attachPermissions, trackActivity];
+const protect = [authenticate, attachScope, attachPermissions, leadershipReadOnly, trackActivity];
 
 // Integration API tokens (Zoho CRM): Admin / SuperAdmin create, list, revoke, regenerate
 app.use("/api/integrations/tokens", ...protect, integrationTokenRoutes);
@@ -194,6 +196,7 @@ app.use("/api/meetings", ...protect, attachOrgUsers, permissionByMethod("communi
 app.use("/api/chat", ...protect, requirePermission("chat", "view"), chatRoutes);
 app.use("/api/support", ...protect, permissionByMethod("support"), supportRoutes);
 app.use("/api/reports", ...protect, reportRoutes);
+app.use("/api/feedback", ...protect, feedbackRoutes); // Positive & Negative (Admin only)
 
 // Keep the general user route last.
 app.use("/api", ...protect, userRoutes);

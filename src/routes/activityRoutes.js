@@ -14,7 +14,7 @@ router.post("/view", recordPageView);
 router.post("/logout", recordLogout);
 
 // Activity page — Admin / SuperAdmin only
-router.get("/users", authorize("Admin", "SuperAdmin"), getActivityUsers);
-router.get("/logs", authorize("Admin", "SuperAdmin"), getActivityLogs);
+router.get("/users", authorize("Admin", "SuperAdmin", "Leadership"), getActivityUsers);
+router.get("/logs", authorize("Admin", "SuperAdmin", "Leadership"), getActivityLogs);
 
 export default router;

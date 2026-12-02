@@ -667,3 +667,33 @@ export const runTaskReminderSweep = async (now = new Date()) => {
   }
   return counts;
 };
+
+// SPOC step opened for this person (step 1 at creation, the next one after a step is done)
+export const notifySpocStep = safe(async (task, step, stepNo, actor) => {
+  if (!step?.user || String(step.user) === String(actor?._id)) return;
+  await notify({
+    recipient: step.user,
+    admin_id: task.admin_id,
+    type: "task_spoc",
+    task: task._id,
+    taskName: task.name,
+    actor: actor?._id || null,
+    actorName: actor?.name || "",
+    message: `Your step is ready in "${task.name}" — Step ${stepNo}: ${step.title}`,
+  });
+});
+
+// A SPOC finished their step → the person who assigned the task hears about it
+export const notifySpocStepDone = safe(async (task, step, stepNo, actor) => {
+  if (!task.assignedBy || String(task.assignedBy) === String(actor?._id)) return;
+  await notify({
+    recipient: task.assignedBy,
+    admin_id: task.admin_id,
+    type: "task_spoc",
+    task: task._id,
+    taskName: task.name,
+    actor: actor?._id || null,
+    actorName: actor?.name || "",
+    message: `${actor?.name || "The SPOC"} completed Step ${stepNo} (${step.title}) in "${task.name}"`,
+  });
+});

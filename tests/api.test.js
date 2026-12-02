@@ -1636,11 +1636,11 @@ describe("Companies, per-Admin overview, custom roles", () => {
     assert.equal((await call("GET", `/api/admins/${ID.adminA}/overview`, { token: T.adminA })).status, 403);
   });
 
-  test("custom roles: create, assign to a user, own permissions, isolation, delete guard", async () => {
-    const c = await call("POST", "/api/custom-roles", { token: T.adminA, json: { name: "Consultant", baseRole: "User", description: "External" } });
-    assert.equal(c.status, 201, JSON.stringify(c.data));
-    ID.consultant = c.data.data._id;
-    assert.equal((await call("POST", "/api/custom-roles", { token: T.adminA, json: { name: "consultant" } })).status, 409, "case-insensitive duplicate");
+  test("fixed roles: assign a standard role, own permissions, isolation, no new roles", async () => {
+    // roles are fixed — no new ones; the standard "Trainee" stands in for an organization role
+    assert.equal((await call("POST", "/api/custom-roles", { token: T.adminA, json: { name: "Consultant", baseRole: "User" } })).status, 403);
+    const listA = await call("GET", "/api/custom-roles", { token: T.adminA });
+    ID.consultant = listA.data.data.find((r) => r.name === "Trainee")._id;
 
     const u = await call("POST", "/api/users", {
       token: T.adminA, json: { name: "Cora", email: "cora@test.io", password: "User@123", department: "Development", customRoleId: ID.consultant },
@@ -1648,7 +1648,7 @@ describe("Companies, per-Admin overview, custom roles", () => {
     assert.equal(u.status, 201, JSON.stringify(u.data));
     ID.cora = u.data.data._id;
     const list = await call("GET", "/api/users", { token: T.adminA });
-    assert.equal(list.data.data.find((x) => x.email === "cora@test.io").customRoleName, "Consultant");
+    assert.equal(list.data.data.find((x) => x.email === "cora@test.io").customRoleName, "Trainee");
 
     // Admin B cannot use Admin A's role
     assert.equal((await call("POST", "/api/users", { token: T.adminB, json: { name: "Z", email: "z@test.io", password: "User@123", customRoleId: ID.consultant } })).status, 400);
@@ -1662,9 +1662,9 @@ describe("Companies, per-Admin overview, custom roles", () => {
     assert.deepEqual(me.data.data.permissions.tasks, ["view"]);
     assert.equal((await call("POST", "/api/tasks", { token: T.cora, json: { name: "nope" } })).status, 403);
     const roles = await call("GET", "/api/permissions/roles", { token: T.adminA });
-    assert.ok(roles.data.data.roles.some((r) => r.label === "Consultant" && r.users === 1));
+    assert.ok(roles.data.data.roles.some((r) => r.label === "Trainee" && r.users === 1));
 
-    assert.equal((await call("DELETE", `/api/custom-roles/${ID.consultant}`, { token: T.adminA })).status, 409, "in use");
+    assert.equal((await call("DELETE", `/api/custom-roles/${ID.consultant}`, { token: T.adminA })).status, 400, "standard role");
     assert.equal((await call("POST", "/api/custom-roles", { token: T.alice, json: { name: "Hack" } })).status, 403);
   });
 });
@@ -1832,7 +1832,7 @@ describe("Individual reports", () => {
     const role = await call("GET", "/api/reports/individual?role=Manager", { token: T.adminA });
     assert.ok(role.data.data.people.every((p) => p.role === "Manager"));
     const cons = await call("GET", `/api/reports/individual?role=custom:${ID.consultant}`, { token: T.adminA });
-    assert.deepEqual(cons.data.data.people.map((p) => p.roleLabel), ["Consultant"]);
+    assert.deepEqual(cons.data.data.people.map((p) => p.roleLabel), ["Trainee"]);
     assert.equal((await call("GET", `/api/reports/individual?userId=${ID.bob}`, { token: T.adminA })).data.data.people.length, 0, "other org user hidden");
     assert.equal((await call("GET", "/api/reports/individual", { token: T.alice })).status, 403);
   });
@@ -1876,7 +1876,7 @@ describe("Individual access (per person)", () => {
     const r = await call("GET", "/api/permissions/users", { token: T.adminA });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     const cora = r.data.data.users.find((u) => u._id === ID.cora);
-    assert.equal(cora.roleLabel, "Consultant");
+    assert.equal(cora.roleLabel, "Trainee");
     assert.equal(cora.hasOverride, false);
     assert.deepEqual(cora.permissions.tasks, ["view"]);
     assert.ok(!r.data.data.users.some((u) => u.email === "bob@test.io" || u.role === "Admin"));

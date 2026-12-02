@@ -19,13 +19,13 @@ const router = express.Router();
 router.get("/catalog", getCatalog);
 router.get("/me", getMyPermissions);
 
-// Admin → configure his organization's Manager / User roles
-router.get("/roles", authorize("Admin"), getOrgRoles);
+// App Admin → configure the organization's roles (MD / CEO may look, never change)
+router.get("/roles", authorize("Admin", "Leadership"), getOrgRoles);
 router.put("/roles/:role", authorize("Admin"), updateOrgRole);
 router.delete("/roles/:role", authorize("Admin"), resetOrgRole);
 router.put("/custom-roles/:id", authorize("Admin"), updateCustomRolePermissions);
 // Admin → individual access for one person (overrides their role)
-router.get("/users", authorize("Admin"), getIndividualAccess);
+router.get("/users", authorize("Admin", "Leadership"), getIndividualAccess);
 router.put("/users/:id", authorize("Admin"), updateIndividualAccess);
 
 // SuperAdmin → manage what each Admin can use and grant

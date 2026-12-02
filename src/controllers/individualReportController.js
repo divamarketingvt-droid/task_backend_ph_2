@@ -136,8 +136,7 @@ export const getIndividualReport = async (req, res) => {
         const id = q.role.slice(7);
         if (mongoose.isValidObjectId(id)) userFilter.customRole = id;
       } else if (["Admin", ...MEMBER_ROLES].includes(q.role)) {
-        userFilter.role = q.role;
-        if (q.role !== "Admin") userFilter.customRole = null;
+        userFilter.role = q.role; // a level: everyone at it, whatever their title (roles are fixed)
       }
     }
     if (q.userId) {

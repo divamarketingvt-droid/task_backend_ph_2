@@ -4,15 +4,21 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import Task, { TASK_STATUSES, TASK_PRIORITIES, CHECKLIST_TYPES, CUSTOM_FIELD_TYPES } from "../models/Task.js";
+import Task, { TASK_STATUSES, TASK_PRIORITIES, CHECKLIST_TYPES, CUSTOM_FIELD_TYPES, RECURRENCE_INTERVALS } from "../models/Task.js";
 import User from "../models/User.js";
 import MonthlyProgress from "../models/MonthlyProgress.js";
 import TaskBank from "../models/TaskBank.js";
 import { departmentCodeOf, generateReferenceId, nextReworkId, peekReworkId, referenceIdTaken } from "../services/referenceIdService.js";
+import { nextTaskNo, numberNewTask, parseTaskCode, reserveSubtaskNos, subtaskCode, taskCode } from "../services/taskNumberService.js";
+import { checkReservedRoom, createTaskMeeting, findLinkableMeeting, linkTaskMeeting, parseTaskMeeting, shapeTaskMeeting } from "../services/taskMeetingService.js";
+import { reserveVideoRoom } from "../services/videoRoomService.js";
+import { advanceSpocSteps, mergeSpocSteps, parseSpocSteps, shapeSpocSteps } from "../services/spocService.js";
+import { dependencyBlock } from "../services/taskDependencyService.js";
+import { createNextOccurrence } from "../services/recurringService.js";
 import { computeWorkload, parseDepartments } from "../services/taskFormService.js";
 import { dueDateOf, parseDateRange, parseMonthlyConfig, parseMonthlyTarget, rangeOf, recalcMonthlyTotal, shapeMonthly } from "../services/monthlyTaskService.js";
 import Department from "../models/Department.js";
-import { MEMBER_ROLES } from "../config/permissions.js";
+import { ASSIGNABLE_ROLES } from "../config/permissions.js";
 import { hasPermission } from "../middleware/permissionMiddleware.js";
 import { readCSV, isValidISODate, parseFlexibleDate, parseFlexibleTime } from "../utils/csv.js";
 import { emitToUser } from "../socket/realtime.js";
@@ -25,6 +31,8 @@ import {
   notifyReviewDecision,
   notifyTaskComment,
   notifySubtaskAssigned,
+  notifySpocStep,
+  notifySpocStepDone,
   deadlineOf,
   startOf,
   reminderTimeOf,
@@ -57,7 +65,7 @@ export const ALLOWED_ATTACHMENT_EXTENSIONS = [
   "xls", "xlsx", "ppt", "pptx", "txt", "csv", "zip",
 ];
 export const MAX_ATTACHMENT_SIZE = MAX_UPLOAD_SIZE; // 8 MB — files are stored on Cloudinary
-export const TASK_FILES_FOLDER = "tasks"; // Cloudinary folder (task + Task Bank files share it)
+export const TASK_FILES_FOLDER = "tasks"; // Cloudinary folder (task + TaskHub files share it)
 export const MAX_ATTACHMENTS_PER_REQUEST = 10;
 
 const attachmentMulter = (field) =>
@@ -117,7 +125,7 @@ export const toAttachment = (f, userId) => ({
 // disk (older files / temp) and Cloudinary
 const unlinkQuietly = (filename) => removeStoredFile(UPLOAD_DIR, TASK_FILES_FOLDER, filename);
 
-// Remove files from disk once NO task and NO Task Bank template references them
+// Remove files from disk once NO task and NO TaskHub template references them
 // (multi-assign clones and tasks assigned from a template share the same files)
 export const removeUnreferencedFiles = async (filenames = []) => {
   for (const filename of filenames.filter(Boolean)) {
@@ -165,8 +173,9 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$
 // Organization of a member account (admin_id; legacy accounts only have createdBy)
 export const userOrgId = (user) => user?.admin_id || user?.createdBy || null;
 
+// people who can be given a task (MD / CEO only watch)
 const orgMemberQuery = (orgId) => ({
-  role: { $in: MEMBER_ROLES },
+  role: { $in: ASSIGNABLE_ROLES },
   $or: [{ admin_id: orgId }, { createdBy: orgId, admin_id: null }],
 });
 
@@ -190,7 +199,7 @@ export const resolveAssignedUser = async (assignedUser, department, adminId, rol
   if (!isSuper && !adminId) {
     throw new AssignError("Your account is not linked to an organization", 403);
   }
-  const scope = isSuper ? { role: { $in: MEMBER_ROLES } } : orgMemberQuery(adminId);
+  const scope = isSuper ? { role: { $in: ASSIGNABLE_ROLES } } : orgMemberQuery(adminId);
 
   let user = null;
   if (mongoose.Types.ObjectId.isValid(trimmed)) {
@@ -543,10 +552,11 @@ const shapeAttachment = (a) => ({
   downloadable: Boolean(a.filename),
 });
 
-const shapeSubtask = (subtask) => {
+const shapeSubtask = (subtask, taskNo) => {
   const s = subtask.toObject ? subtask.toObject() : subtask;
   return {
     ...s,
+    code: subtaskCode(taskNo, s.no), // "Task7.2"
     assignedTo: s.assignedTo?._id || s.assignedTo || null,
     assignedToName: s.assignedTo?.name || "",
     assignedToEmail: s.assignedTo?.email || "",
@@ -561,6 +571,14 @@ const shapeTask = (task) => {
     id: t._id,
     name: t.name,
     referenceId: t.referenceId,
+    taskNo: t.taskNo || null,
+    // "Task7" — a subtask (full task under a main task) is "Task7.2"
+    taskCode: t.subNo ? subtaskCode(t.taskNo, t.subNo) : taskCode(t.taskNo),
+    subNo: t.subNo || null,
+    parentTask: t.parentTask?._id || t.parentTask || null,
+    parentGroupId: t.parentGroupId || null,
+    parentName: t.parentName || "",
+    parentCode: t.subNo ? taskCode(t.taskNo) : "",
     department: t.department,
     departments: t.departments?.length ? t.departments : t.department ? [t.department] : [],
     departmentIds: t.departmentIds || [],
@@ -588,7 +606,19 @@ const shapeTask = (task) => {
     taskType: t.taskType || "standard",
     monthly: t.taskType === "monthly" ? shapeMonthly(t.monthly) : null,
     attachments: (t.attachments || []).map(shapeAttachment),
-    subtasks: (t.subtasks || []).map(shapeSubtask),
+    subtasks: (t.subtasks || []).map((s) => shapeSubtask(s, t.taskNo)),
+    meeting: shapeTaskMeeting(t.meeting),
+    spocSteps: shapeSpocSteps(t.spocSteps),
+    requireSubtasksDone: Boolean(t.requireSubtasksDone),
+    recurrence:
+      t.taskType === "recurring"
+        ? {
+            occurrence: t.recurrence?.occurrence || 1,
+            until: t.recurrence?.until ? new Date(t.recurrence.until).toISOString().slice(0, 10) : "",
+            seriesId: t.recurrence?.seriesId || t._id,
+            nextTaskId: t.recurrence?.nextTaskId || null,
+          }
+        : null,
     checklist: (t.checklist || []).map((c) => ({
       _id: c._id,
       desc: c.desc,
@@ -613,6 +643,7 @@ const shapeTask = (task) => {
       by: c.by,
       byName: c.byName || "",
       at: c.at,
+      attachments: (c.attachments || []).map(shapeAttachment),
     })),
     completedAt: t.completedAt,
     // the assignee opened / updated the task from the assignment email
@@ -644,6 +675,9 @@ export const getTasks = async (req, res) => {
     if (search) {
       const rx = { $regex: search, $options: "i" };
       const searchOr = [{ name: rx }, { description: rx }, { department: rx }, { referenceId: rx }];
+      // "Task7" / "Task7.2" finds that task
+      const code = parseTaskCode(search);
+      if (code) searchOr.push({ taskNo: code.taskNo });
       if (filter.$or) {
         filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
         delete filter.$or;
@@ -712,9 +746,25 @@ export const createTask = async (req, res) => {
       assignedUser, assignedUsers, taskType = "standard", monthly,
     } = body;
 
-    if (!["standard", "monthly", "rework"].includes(taskType)) {
+    if (!["standard", "monthly", "rework", "recurring"].includes(taskType)) {
       await discardUploads(req);
-      return res.status(400).json({ success: false, message: "Task type must be standard, monthly or rework" });
+      return res.status(400).json({ success: false, message: "Task type must be standard, monthly, rework or recurring" });
+    }
+    // Recurring: how often + optional "repeat until"; it needs an end date to repeat from
+    const isRecurring = taskType === "recurring";
+    if (isRecurring) {
+      if (!RECURRENCE_INTERVALS.includes(recurrenceInterval)) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: `Choose how often it repeats: ${RECURRENCE_INTERVALS.join(", ")}` });
+      }
+      if (!dueDate) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: "A recurring task needs its end date" });
+      }
+      if (body.recurrenceUntil && !/^\d{4}-\d{2}-\d{2}$/.test(String(body.recurrenceUntil))) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: "“Repeat until” must be a valid date" });
+      }
     }
 
     // ⭐ One or more departments (the first is the primary one)
@@ -726,6 +776,58 @@ export const createTask = async (req, res) => {
       return sendError(res, err);
     }
     const department = deptInfo.department;
+
+    // ⭐ Optional meeting for this task ("Schedule a meeting" in the form) — checked before anything is saved
+    const meetingInput = parseTaskMeeting(body.meeting);
+    if (!meetingInput.error && meetingInput.value?.meetingId) {
+      // picked from MoM → must be a meeting this person can see
+      const found = await findLinkableMeeting(req, meetingInput.value.meetingId);
+      if (found.error) meetingInput.error = found.error;
+      else meetingInput.existing = found.meeting;
+    } else if (!meetingInput.error && meetingInput.value?.videoRoomId) {
+      meetingInput.error = await checkReservedRoom(req.user._id, meetingInput.value);
+    }
+    if (meetingInput.error) {
+      await discardUploads(req);
+      return res.status(400).json({ success: false, message: meetingInput.error });
+    }
+    // ⭐ Subtask: a full task under a main task ("+ Add subtask" on the task card)
+    let parent = null;
+    if (body.parentTask) {
+      const parentId = String(body.parentTask);
+      parent = mongoose.isValidObjectId(parentId)
+        ? await Task.findOne({ _id: parentId, ...req.scope, isTaskBank: { $ne: true } })
+        : null;
+      const problem = !parent
+        ? "The main task was not found"
+        : parent.parentTask
+          ? "A subtask can't have its own subtasks — add it to the main task"
+          : !canModifyTask(req, parent)
+            ? "Only the person who assigned the main task, a Manager or an Admin can add subtasks"
+            : null;
+      if (problem) {
+        await discardUploads(req);
+        return res.status(problem.startsWith("Only") ? 403 : 400).json({ success: false, message: problem });
+      }
+    }
+
+    // ⭐ SPOC steps (step 2 opens only after step 1 is done)
+    const spocInput = await parseSpocSteps(body.spocSteps, (u) => resolveAssignedUser(u, null, req.adminId, req.user.role));
+    if (spocInput.error) {
+      await discardUploads(req);
+      return res.status(400).json({ success: false, message: spocInput.error });
+    }
+    const spocSteps = (spocInput.steps || []).map(({ _id, ...step }) => ({ ...step, status: "locked" }));
+    advanceSpocSteps(spocSteps); // step 1 → active
+    const announceFirstSpoc = (task) =>
+      spocSteps.length && notifySpocStep(task, task.spocSteps?.[0] || spocSteps[0], 1, { _id: req.user._id, name: actor.name });
+
+    const addMeeting = (tasks) =>
+      !meetingInput.value
+        ? null
+        : meetingInput.existing
+          ? linkTaskMeeting({ tasks, users, meeting: meetingInput.existing })
+          : createTaskMeeting({ tasks, users, creatorId: req.user._id, options: meetingInput.value });
 
     // ⭐ Rework → the original task (required for a Rework task, optional otherwise)
     const reworkInput = body.reworkOf?.task || body.reworkOf?._id || body.reworkOf?.id || body.reworkOf || body.reworkOfTaskId;
@@ -746,6 +848,7 @@ export const createTask = async (req, res) => {
         referenceId: original.referenceId || "",
         name: original.name,
         departments: original.departments?.length ? original.departments : original.department ? [original.department] : [],
+        reason: String(body.reworkReason || "").trim().slice(0, 2000),
       };
     } else if (taskType === "rework") {
       await discardUploads(req);
@@ -873,11 +976,16 @@ export const createTask = async (req, res) => {
       priority: priority || "Medium",
       complexity: Number(complexity) || 0,
       reward: Number(reward) || 0,
-      recurring: monthlyConfig ? false : Boolean(recurring),
+      recurring: monthlyConfig ? false : isRecurring || Boolean(recurring),
       recurrenceInterval,
+      ...(isRecurring
+        ? { recurrence: { occurrence: 1, until: body.recurrenceUntil ? new Date(`${body.recurrenceUntil}T00:00:00.000Z`) : null } }
+        : {}),
       taskType,
       monthly: monthlyConfig,
       attachments,
+      spocSteps,
+      requireSubtasksDone: body.requireSubtasksDone === true || body.requireSubtasksDone === "true",
       subtasks: Array.isArray(subtasks)
         ? subtasks
             .map((s) => ({
@@ -891,6 +999,23 @@ export const createTask = async (req, res) => {
         : [],
       status: initialStatus,
     };
+
+    // ⭐ Task number (Task7) and subtask numbers (Task7.1…) — shared by every copy of the task
+    if (parent) {
+      // a subtask continues the main task's numbers: Task7.1, Task7.2… (same counter as its quick subtasks)
+      if (!parent.taskNo) {
+        parent.taskNo = await nextTaskNo(parent.admin_id);
+        await parent.save();
+      }
+      basePayload.taskNo = parent.taskNo;
+      basePayload.subNo = await reserveSubtaskNos(parent.admin_id, parent.taskNo, 1);
+      basePayload.parentTask = parent._id;
+      basePayload.parentGroupId = parent.taskGroupId || null;
+      basePayload.parentName = parent.name;
+      basePayload.subtasks = [];
+    } else {
+      basePayload.taskNo = await numberNewTask(taskOrgId, basePayload.subtasks);
+    }
 
     // ⭐ SINGLE USER (or zero users) — old behaviour, no group
     if (users.length <= 1) {
@@ -909,12 +1034,15 @@ export const createTask = async (req, res) => {
       });
 
       announce([task], req.user._id);
+      announceFirstSpoc(task);
+      const meetingResult = await addMeeting([task]);
       const populated = await populateTask(Task.findById(task._id));
 
       return res.status(201).json({
         success: true,
-        message: users[0] ? "Task created & assigned" : "Task created",
+        message: `${users[0] ? "Task created & assigned" : "Task created"}${meetingResult?.meeting ? (meetingInput.existing ? " · linked to the meeting" : " · meeting scheduled") : ""}`,
         data: shapeTask(populated),
+        ...(meetingResult?.warning ? { meetingWarning: meetingResult.warning } : {}),
       });
     }
 
@@ -939,16 +1067,32 @@ export const createTask = async (req, res) => {
     );
 
     announce(created, req.user._id);
+    announceFirstSpoc(created[0]);
+    const meetingResult = await addMeeting(created);
     const populated = await populateTask(Task.find({ _id: { $in: created.map((t) => t._id) } }));
 
     return res.status(201).json({
       success: true,
-      message: `Task assigned to ${users.length} users`,
+      message: `Task assigned to ${users.length} users${meetingResult?.meeting ? (meetingInput.existing ? " · linked to the meeting" : " · meeting scheduled") : ""}`,
       taskGroupId: groupId,
       data: populated.map(shapeTask),
+      ...(meetingResult?.warning ? { meetingWarning: meetingResult.warning } : {}),
     });
   } catch (error) {
     await discardUploads(req);
+    sendError(res, error);
+  }
+};
+
+/* ==================== POST /api/tasks/meeting-link ====================
+ * Task form → "Generate link": a video call link for the task's new meeting, shown
+ * before saving. It works once the task (and its meeting) is saved.
+ */
+export const generateTaskMeetingLink = async (req, res) => {
+  try {
+    const { roomId, videoLink, token } = reserveVideoRoom(String(req.user._id));
+    res.json({ success: true, data: { videoRoomId: roomId, videoLink, videoRoomToken: token } });
+  } catch (error) {
     sendError(res, error);
   }
 };
@@ -969,7 +1113,7 @@ export const saveToTaskBank = async (req, res) => {
     if (req.user.role === "User") {
       return res.status(403).json({
         success: false,
-        message: "Only Admin can save tasks to the Task Bank",
+        message: "Only Admin can save tasks to the TaskHub",
       });
     }
 
@@ -1009,7 +1153,7 @@ export const saveToTaskBank = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: "Task saved to Task Bank",
+      message: "Task saved to TaskHub",
       data: shapeTask(populated),
     });
   } catch (error) {
@@ -1025,7 +1169,7 @@ export const getTaskBank = async (req, res) => {
     if (req.user.role === "User") {
       return res.status(403).json({
         success: false,
-        message: "Only Admin can view the Task Bank",
+        message: "Only Admin can view the TaskHub",
       });
     }
 
@@ -1073,11 +1217,11 @@ export const assignFromBank = async (req, res) => {
     });
 
     if (!task) {
-      return res.status(404).json({ success: false, message: "Task Bank item not found" });
+      return res.status(404).json({ success: false, message: "TaskHub item not found" });
     }
 
     if (req.user.role === "User") {
-      return res.status(403).json({ success: false, message: "Only Admin can assign from Task Bank" });
+      return res.status(403).json({ success: false, message: "Only Admin can assign from TaskHub" });
     }
 
     const inputMode = normalizeAssignedUserInput(assignedUser);
@@ -1142,13 +1286,19 @@ export const assignFromBank = async (req, res) => {
 
       return res.json({
         success: true,
-        message: "Task assigned from Task Bank",
+        message: "Task assigned from TaskHub",
         data: shapeTask(populated),
       });
     }
 
     // ⭐ MULTI — clone the bank task N times (original stays in bank)
     const groupId = new mongoose.Types.ObjectId();
+    // one task number (Task7) and one set of subtask numbers for every copy
+    const bankSubtasks = task.subtasks.map((st) => {
+      const { _id, ...rest } = st.toObject?.() ?? st;
+      return { ...rest, no: null };
+    });
+    const sharedTaskNo = await numberNewTask(req.adminId || task.admin_id, bankSubtasks);
     const created = await Promise.all(
       users.map(async (u) => {
         let taskAdminId = req.adminId;
@@ -1156,6 +1306,7 @@ export const assignFromBank = async (req, res) => {
         return Task.create({
           name: task.name,
           referenceId: task.referenceId,
+          taskNo: sharedTaskNo,
           department: updateFields.department ?? task.department,
           description: task.description,
           assignedTo: u._id,
@@ -1171,7 +1322,7 @@ export const assignFromBank = async (req, res) => {
           recurring: task.recurring,
           recurrenceInterval: task.recurrenceInterval,
           attachments: task.attachments,
-          subtasks: task.subtasks,
+          subtasks: bankSubtasks,
           status: "To Do",
           statusHistory: [
             { from: null, to: "To Do", changedBy: req.user.id, changedByName: actor.name },
@@ -1187,7 +1338,7 @@ export const assignFromBank = async (req, res) => {
 
     return res.json({
       success: true,
-      message: `Task assigned from Task Bank to ${users.length} users`,
+      message: `Task assigned from TaskHub to ${users.length} users`,
       taskGroupId: groupId,
       data: populated.map(shapeTask),
     });
@@ -1200,7 +1351,7 @@ export const assignFromBank = async (req, res) => {
 export const deleteFromBank = async (req, res) => {
   try {
     if (req.user.role === "User") {
-      return res.status(403).json({ success: false, message: "Only Admin can delete Task Bank items" });
+      return res.status(403).json({ success: false, message: "Only Admin can delete TaskHub items" });
     }
 
     const task = await Task.findOneAndDelete({
@@ -1210,10 +1361,10 @@ export const deleteFromBank = async (req, res) => {
     });
 
     if (!task) {
-      return res.status(404).json({ success: false, message: "Task Bank item not found" });
+      return res.status(404).json({ success: false, message: "TaskHub item not found" });
     }
 
-    res.json({ success: true, message: "Task Bank item deleted" });
+    res.json({ success: true, message: "TaskHub item deleted" });
   } catch (error) {
     sendError(res, error);
   }
@@ -1361,12 +1512,30 @@ export const updateTask = async (req, res) => {
     const fields = [
       "name", "description", "dueDate", "dueTime",
       "priority", "complexity", "reward", "recurring",
-      "recurrenceInterval", "subtasks",
+      "recurrenceInterval",
     ];
+    // subtasks are merged below (keeps each one's number, assigner and files)
     fields.forEach((f) => {
       if (body[f] !== undefined) task[f] = body[f];
     });
     if (body.name !== undefined) task.name = String(body.name).trim();
+    // Recurring: change "repeat until" (empty = no end)
+    if (body.recurrenceUntil !== undefined && task.taskType === "recurring") {
+      const until = String(body.recurrenceUntil || "");
+      if (until && !/^\d{4}-\d{2}-\d{2}$/.test(until)) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: "“Repeat until” must be a valid date" });
+      }
+      task.set("recurrence.until", until ? new Date(`${until}T00:00:00.000Z`) : null);
+    }
+    // Dependency on/off
+    if (body.requireSubtasksDone !== undefined) {
+      task.requireSubtasksDone = body.requireSubtasksDone === true || body.requireSubtasksDone === "true";
+    }
+    // the rework reason can be corrected later (rework tasks only)
+    if (body.reworkReason !== undefined && task.taskType === "rework" && task.reworkOf) {
+      task.set("reworkOf.reason", String(body.reworkReason || "").trim().slice(0, 2000));
+    }
     // the Task ID is generated once and never edited
     if (deptInfo) {
       task.department = deptInfo.department;
@@ -1419,7 +1588,7 @@ export const updateTask = async (req, res) => {
           const title = String(s.title || s || "").trim();
           const old = (s._id && existing.get(String(s._id))) || byTitle.get(title);
           return {
-            ...(old ? { _id: old._id } : {}),
+            ...(old ? { _id: old._id, no: old.no } : {}),
             title,
             completed: Boolean(s.completed ?? old?.completed),
             assignedTo: old?.assignedTo || task.assignedTo,
@@ -1438,6 +1607,27 @@ export const updateTask = async (req, res) => {
       }));
       task.subtasks = nextSubtasks;
     }
+
+    // ⭐ SPOC steps — finished steps stay as they were; the next unfinished one is open
+    let openedSpoc = null;
+    if (body.spocSteps !== undefined) {
+      const parsed = await parseSpocSteps(
+        Array.isArray(body.spocSteps) ? body.spocSteps : [],
+        (u) => resolveAssignedUser(u, null, task.admin_id || req.adminId, req.user.role)
+      );
+      if (parsed.error) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: parsed.error });
+      }
+      const merged = mergeSpocSteps(task.spocSteps, parsed.steps || []);
+      openedSpoc = advanceSpocSteps(merged);
+      task.spocSteps = merged;
+    }
+    const announceOpenedSpoc = async () => {
+      if (!openedSpoc) return;
+      const step = task.spocSteps[openedSpoc.stepNo - 1];
+      notifySpocStep(task, step, openedSpoc.stepNo, { _id: req.user._id, name: (await getActor(req)).name });
+    };
 
     // ⭐ ATTACHMENTS — keep only the existing ones the client still lists, then add uploads
     if (Array.isArray(body.attachments)) {
@@ -1472,6 +1662,7 @@ export const updateTask = async (req, res) => {
       await task.save();
       await removeUnreferencedFiles(removedFiles);
       if (firstChanged) announceChange();
+      await announceOpenedSpoc();
       // totals always belong to the current assignee's own entries
       if (isMonthly && (firstChanged || rangeChanged)) await recalcMonthlyTotal(task._id, task.assignedTo);
 
@@ -1482,6 +1673,11 @@ export const updateTask = async (req, res) => {
           return Task.create({
             name: task.name,
             referenceId: task.referenceId,
+            taskNo: task.taskNo,
+            subNo: task.subNo,
+            parentTask: task.parentTask,
+            parentGroupId: task.parentGroupId,
+            parentName: task.parentName,
             department: task.department,
             departments: task.departments,
             departmentIds: task.departmentIds,
@@ -1509,6 +1705,7 @@ export const updateTask = async (req, res) => {
             monthly: isMonthly ? { ...task.monthly.toObject(), totalCompleted: 0 } : null,
             attachments: task.attachments,
             subtasks: task.subtasks.map((st) => ({
+              no: st.no,
               title: st.title,
               assignedTo: st.assignedTo || u._id,
               dueDate: st.dueDate || null,
@@ -1516,6 +1713,14 @@ export const updateTask = async (req, res) => {
             })),
             checklist: (task.checklist || []).map((c) => ({ desc: c.desc, type: c.type, employee: c.employee })),
             customFields: task.customFields || [],
+            requireSubtasksDone: Boolean(task.requireSubtasksDone),
+            ...(task.taskType === "recurring"
+              ? { recurrence: { occurrence: task.recurrence?.occurrence || 1, until: task.recurrence?.until || null, seriesId: task.recurrence?.seriesId || null } }
+              : {}),
+            spocSteps: (task.spocSteps || []).map((st) => {
+              const { _id, ...rest } = st.toObject ? st.toObject() : st;
+              return rest;
+            }),
             status: "To Do",
             statusHistory: [
               { from: null, to: "To Do", changedBy: req.user._id, changedByName: actor.name },
@@ -1556,6 +1761,7 @@ export const updateTask = async (req, res) => {
     await task.save();
     await removeUnreferencedFiles(removedFiles);
     if (reassigning) announceChange();
+    await announceOpenedSpoc();
     if (isMonthly && (reassigning || rangeChanged) && task.assignedTo) await recalcMonthlyTotal(task._id, task.assignedTo);
 
     const populated = await populateTask(Task.findById(task._id));
@@ -1581,8 +1787,16 @@ export const isTaskAssigner = (req, task) => {
 };
 
 export const updateTaskStatus = async (req, res) => {
+  // files come only with "Send for review"; any request that doesn't keep them removes them again
+  let keepUploads = false;
+  res.on("finish", () => {
+    if (!keepUploads && req.files?.length) discardUploads(req).catch(() => {});
+  });
   try {
     const { status } = req.body;
+    if (req.files?.length && status !== "Review") {
+      return res.status(400).json({ success: false, message: "Files can be attached only when sending the task for Review" });
+    }
     const note = String(req.body.note || req.body.comment || "").trim().slice(0, 2000);
 
     if (!status || !TASK_STATUSES.includes(status)) {
@@ -1645,6 +1859,12 @@ export const updateTaskStatus = async (req, res) => {
       });
     }
 
+    // Dependency: Review / Completed only after every subtask is completed
+    const blocked = await dependencyBlock(task, status);
+    if (blocked) {
+      return res.status(409).json({ success: false, code: "SUBTASKS_PENDING", message: blocked });
+    }
+
     // The assigner sending the work back from Review = rework
     const isRework = from === "Review" && ["To Do", "In Progress"].includes(status) && isAssigner && !selfAssigned;
 
@@ -1675,8 +1895,14 @@ export const updateTaskStatus = async (req, res) => {
     if (isRework) task.reworkCount = (task.reworkCount || 0) + 1;
 
     // The assignee's note when sending the work for Review — the assigner reads it before reviewing
-    if (status === "Review" && note) {
-      task.reviewComments.push({ decision: "submitted", text: note, by: req.user.id, byName: actor.name });
+    // …plus any files sent with it (shown with the note and in the task's attachments)
+    const reviewFiles = status === "Review" ? (req.files || []).map((f) => toAttachment(f, req.user._id)) : [];
+    if (reviewFiles.length) {
+      task.attachments.push(...reviewFiles);
+      keepUploads = true;
+    }
+    if (status === "Review" && (note || reviewFiles.length)) {
+      task.reviewComments.push({ decision: "submitted", text: note, by: req.user.id, byName: actor.name, attachments: reviewFiles });
     }
 
     // Save the reviewer's comment so the assignee can read it on the task
@@ -1716,6 +1942,9 @@ export const updateTaskStatus = async (req, res) => {
       });
     }
 
+    // Recurring: completed → the next one is created (once) for the next period
+    const nextOccurrence = status === "Completed" ? await createNextOccurrence(task, actor) : null;
+
     const who = { _id: req.user._id, name: actor.name };
     // Tell the person who assigned the task who changed it (email + dashboard)
     notifyStatusChanged(task, who, from, status, status === "Review" ? note : "");
@@ -1740,6 +1969,15 @@ export const updateTaskStatus = async (req, res) => {
           : isRework
           ? `Sent back for rework. ${populated.assignedTo?.name || "The assignee"} has been notified.`
           : `Status updated: "${from}" → "${status}"`,
+      ...(nextOccurrence
+        ? {
+            nextOccurrence: {
+              id: nextOccurrence._id,
+              startDate: nextOccurrence.startDate?.toISOString().slice(0, 10),
+              dueDate: nextOccurrence.dueDate?.toISOString().slice(0, 10),
+            },
+          }
+        : {}),
       score,
       celebration,
       // the "you win" screen is shown to the person who did the task
@@ -1776,6 +2014,92 @@ export const addTaskComment = async (req, res) => {
 
     const populated = await populateTask(Task.findById(task._id));
     res.status(201).json({ success: true, message: "Comment added", data: shapeTask(populated) });
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+
+/* ==================== SPOC STEPS ====================
+ *   PATCH /api/tasks/:id/spoc/:stepId  { done: true, note }  → the active step's SPOC (or a task manager) finishes it;
+ *                                                             the next step opens and its SPOC is notified
+ *   PATCH /api/tasks/:id/spoc/:stepId  { done: false }        → a task manager reopens the last finished step
+ * Copies of a shared task move together (same step number in every copy).
+ */
+export const updateSpocStep = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid task ID" });
+    }
+    const task = await Task.findOne({ _id: req.params.id, ...req.scope });
+    if (!task) return res.status(404).json({ success: false, message: "Task not found" });
+    const index = (task.spocSteps || []).findIndex((s) => String(s._id) === String(req.params.stepId));
+    if (index === -1) return res.status(404).json({ success: false, message: "SPOC step not found" });
+    const step = task.spocSteps[index];
+    const me = String(req.user._id);
+    const isManager = canModifyTask(req, task);
+    const done = req.body.done !== false && req.body.done !== "false";
+
+    if (done) {
+      if (step.status === "done") return res.status(400).json({ success: false, message: "This step is already done" });
+      if (step.status !== "active") {
+        return res.status(400).json({ success: false, message: `Step ${index} must be done before Step ${index + 1} can start` });
+      }
+      if (String(step.user) !== me && !isManager) {
+        return res.status(403).json({ success: false, message: `Only ${step.userName || "the SPOC of this step"} can mark this step done` });
+      }
+    } else {
+      if (!isManager) return res.status(403).json({ success: false, message: "Only the person who assigned the task, a Manager or an Admin can reopen a step" });
+      const lastDone = task.spocSteps.map((s) => s.status).lastIndexOf("done");
+      if (step.status !== "done" || index !== lastDone) {
+        return res.status(400).json({ success: false, message: "Only the most recently finished step can be reopened" });
+      }
+    }
+
+    const actor = await getActor(req);
+    const note = String(req.body.note || "").trim().slice(0, 1000);
+    const copies = task.taskGroupId
+      ? await Task.find({ taskGroupId: task.taskGroupId, isTaskBank: { $ne: true } })
+      : [task];
+
+    let opened = null;
+    for (const copy of copies) {
+      const target = copy.spocSteps?.[index];
+      if (!target || target.title !== step.title) continue; // this copy's steps were changed separately
+      if (done) {
+        target.status = "done";
+        target.completedAt = new Date();
+        target.completedBy = req.user._id;
+        target.completedByName = actor.name;
+        target.note = note;
+      } else {
+        target.status = "locked";
+        target.completedAt = null;
+        target.completedBy = null;
+        target.completedByName = "";
+        target.note = "";
+      }
+      const openedHere = advanceSpocSteps(copy.spocSteps);
+      if (String(copy._id) === String(task._id)) opened = openedHere;
+      await copy.save();
+    }
+
+    const who = { _id: req.user._id, name: actor.name };
+    if (done) {
+      notifySpocStepDone(task, step, index + 1, who);
+      if (opened) notifySpocStep(task, task.spocSteps[opened.stepNo - 1], opened.stepNo, who);
+    } else {
+      notifySpocStep(task, task.spocSteps[index], index + 1, who);
+    }
+
+    const tasks = await populateTask(Task.find({ _id: { $in: copies.map((c) => c._id) } }));
+    const message = !done
+      ? `Step ${index + 1} reopened`
+      : opened
+        ? `Step ${index + 1} done — Step ${opened.stepNo} is now with ${task.spocSteps[opened.stepNo - 1].userName || "its SPOC"}`
+        : index + 1 === task.spocSteps.length
+          ? "All SPOC steps are done"
+          : `Step ${index + 1} done`;
+    res.json({ success: true, message, data: tasks.map(shapeTask) });
   } catch (error) {
     sendError(res, error);
   }
@@ -1897,6 +2221,7 @@ export const updateSubtask = async (req, res) => {
       }
       const actor = await getActor(req);
       target.subtasks.push({
+        no: sub.no, // keeps its number (Task7.2) when it moves to another person
         title: sub.title,
         completed: false,
         assignedTo: target.assignedTo,

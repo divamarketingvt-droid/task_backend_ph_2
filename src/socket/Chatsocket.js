@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import { orgRoomOf, userConnected, userDisconnected } from "../services/presenceService.js";
 
 export const registerChatSocket = (io) => {
   // Authenticate every Socket.IO connection.
@@ -19,7 +20,7 @@ export const registerChatSocket = (io) => {
       }
 
       const user = await User.findById(userId).select(
-        "_id name email role department status admin_id"
+        "_id name email role department status admin_id createdBy"
       );
 
       if (!user || user.status !== "Active") {
@@ -39,8 +40,14 @@ export const registerChatSocket = (io) => {
     // A private room for delivering messages to this user.
     socket.join(`user:${socket.user._id}`);
 
+    // online / last seen: the organization's room gets "presence:update" events
+    const orgRoom = orgRoomOf(socket.user);
+    if (orgRoom) socket.join(orgRoom);
+    userConnected(io, socket.user);
+
     socket.on("disconnect", () => {
       console.log(`Chat disconnected: ${socket.user.name}`);
+      userDisconnected(io, socket.user);
     });
   });
 };

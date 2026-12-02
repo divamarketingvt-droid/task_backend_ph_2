@@ -77,8 +77,8 @@ const ID = "[^/]+";
 const RULES = [
   // tasks
   ["POST", `^/api/tasks/import$`, "Imported tasks"],
-  ["POST", `^/api/tasks/bank$`, "Saved a task to Task Bank"],
-  ["PATCH", `^/api/tasks/bank/${ID}/assign$`, "Assigned a Task Bank task"],
+  ["POST", `^/api/tasks/bank$`, "Saved a task to TaskHub"],
+  ["PATCH", `^/api/tasks/bank/${ID}/assign$`, "Assigned a TaskHub task"],
   ["POST", `^/api/tasks$`, "Created a task"],
   ["PATCH", `^/api/tasks/(${ID})/status$`, (req) => {
     const s = req.body?.status;
@@ -95,12 +95,12 @@ const RULES = [
   ["POST", `^/api/tasks/(${ID})/attachments$`, "Added task attachments"],
   ["(PUT|PATCH)", `^/api/tasks/(${ID})$`, "Edited a task"],
   ["DELETE", `^/api/tasks/(${ID})$`, "Deleted a task"],
-  // task bank / calendar
-  ["POST", `^/api/taskbank/import$`, "Imported Task Bank items"],
-  ["POST", `^/api/taskbank/${ID}/(re)?assign$`, "Assigned a Task Bank task"],
-  ["POST", `^/api/taskbank`, "Added a Task Bank item"],
-  ["PUT", `^/api/taskbank/${ID}$`, "Edited a Task Bank item"],
-  ["DELETE", `^/api/taskbank/${ID}$`, "Deleted a Task Bank item"],
+  // TaskHub / calendar
+  ["POST", `^/api/taskbank/import$`, "Imported TaskHub items"],
+  ["POST", `^/api/taskbank/${ID}/(re)?assign$`, "Assigned a TaskHub task"],
+  ["POST", `^/api/taskbank`, "Added a TaskHub item"],
+  ["PUT", `^/api/taskbank/${ID}$`, "Edited a TaskHub item"],
+  ["DELETE", `^/api/taskbank/${ID}$`, "Deleted a TaskHub item"],
   ["POST", `^/api/taskcalendar/import$`, "Imported calendar tasks"],
   ["POST", `^/api/taskcalendar$`, "Added a calendar task"],
   ["PUT", `^/api/taskcalendar/${ID}$`, "Edited a calendar task"],

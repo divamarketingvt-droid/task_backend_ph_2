@@ -17,6 +17,18 @@ const monthlyProgressSchema = new mongoose.Schema(
     },
     checked: { type: Boolean, default: false },
     remarks: { type: String, trim: true, maxlength: 500, default: "" },
+    // that day's copy of the task's daily checklist, with what was ticked
+    checklist: {
+      type: [
+        {
+          _id: false,
+          itemId: { type: mongoose.Schema.Types.ObjectId, default: null },
+          text: { type: String, trim: true, maxlength: 200, required: true },
+          done: { type: Boolean, default: false },
+        },
+      ],
+      default: [],
+    },
     // who saved it last: the assignee (today) or the task's creator (corrections)
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },

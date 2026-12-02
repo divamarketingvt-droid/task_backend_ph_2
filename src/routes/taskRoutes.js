@@ -18,9 +18,11 @@ import {
   downloadTaskAttachment,
   uploadImportCSV,
   importTasks,
+  generateTaskMeetingLink,
   getScoreboard,
   addSubtask,
   updateSubtask,
+  updateSpocStep,
   deleteSubtask,
   getReferenceOptions,
   getEmployeeWorkload,
@@ -28,7 +30,7 @@ import {
   updateChecklistItem,
   addTaskComment,
 } from "../controllers/taskController.js";
-import { getMonthlyProgress, updateMonthlyProgress } from "../controllers/monthlyTaskController.js";
+import { getMonthlyProgress, updateMonthlyChecklist, updateMonthlyProgress } from "../controllers/monthlyTaskController.js";
 import { requirePermission, requireAnyPermission } from "../middleware/permissionMiddleware.js";
 import { emailTasksEnabled } from "../jobs/emailTaskInboxJob.js";
 import { inboxAddress } from "../services/emailTaskService.js";
@@ -65,6 +67,7 @@ const canUseTaskForm = requireAnyPermission(["tasks", "create"], ["tasks", "edit
 router.get("/reference-options", canUseTaskForm, getReferenceOptions); // rework: pick the original task
 router.get("/workload/:userId", canUseTaskForm, getEmployeeWorkload);   // assignee's live workload
 router.get("/rework-id-preview", canUseTaskForm, getReworkIdPreview);   // TECH14-1 / TECH14-DEV1 per person
+router.post("/meeting-link", requirePermission("tasks", "create"), generateTaskMeetingLink); // task form: video link before saving
 
 // Create-task-by-email: is it on, and which address do people send to?
 router.get("/email-inbox", requirePermission("tasks", "create"), (req, res) =>
@@ -78,7 +81,7 @@ router.post("/", requirePermission("tasks", "create"), uploadTaskFiles, createTa
 router.patch("/:id", requirePermission("tasks", "edit"), uploadTaskFiles, updateTask);
 router.put("/:id", requirePermission("tasks", "edit"), uploadTaskFiles, updateTask);
 // Status changes are part of doing the work — assignees need only tasks.view
-router.patch("/:id/status", canView, updateTaskStatus);
+router.patch("/:id/status", canView, uploadTaskFiles, updateTaskStatus); // JSON, or multipart with "files" when sending for Review
 router.delete("/:id", requirePermission("tasks", "delete"), deleteTask);
 
 // ==================== SUBTASKS ====================
@@ -86,6 +89,7 @@ router.delete("/:id", requirePermission("tasks", "delete"), deleteTask);
 // the assignee can tick their own subtasks
 router.post("/:id/subtasks", canView, uploadTaskAttachments, addSubtask);
 router.patch("/:id/subtasks/:subId", canView, uploadTaskAttachments, updateSubtask);
+router.patch("/:id/spoc/:stepId", canView, updateSpocStep); // SPOC finishes their step → the next step opens
 router.delete("/:id/subtasks/:subId", canView, deleteSubtask);
 
 // ==================== COMMENTS (assignee ↔ assigner) ====================
@@ -99,6 +103,7 @@ router.patch("/:id/checklist/:itemId", canView, updateChecklistItem);
 // anyone who can see the task reads it; only its assignee writes (checked in the controller)
 router.get("/:id/monthly", canView, getMonthlyProgress);
 router.put("/:id/monthly/:date", canView, updateMonthlyProgress);
+router.put("/:id/monthly-checklist", canView, updateMonthlyChecklist); // daily checklist: assignee / creator
 
 // ==================== ATTACHMENTS ====================
 router.post("/:id/attachments", canView, uploadTaskAttachments, addTaskAttachments);

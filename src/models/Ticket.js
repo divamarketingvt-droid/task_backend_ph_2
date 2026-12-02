@@ -29,7 +29,8 @@ const ticketSchema = new mongoose.Schema(
       enum: [
         "General Support",
         "Tasks",
-        "Task Bank",
+        "TaskHub",
+        "Task Bank", // older tickets (now TaskHub)
         "Users",
         "Calendar",
         "Account",

@@ -2,14 +2,19 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { resolvePermissions } from "../middleware/permissionMiddleware.js";
 import { logActivity } from "../services/activityService.js";
+import CustomRole from "../models/CustomRole.js";
+import { ROLE_LABELS } from "../config/permissions.js";
 export { verifyEmail, forgotPassword } from "./accountController.js";
 
 // Safe public shape of the logged-in account (never password / tokens)
-const shapeMe = (user, permissions) => ({
+const shapeMe = (user, permissions, roleTitle = "") => ({
   _id: user._id,
   name: user.name,
   email: user.email,
   role: user.role,
+  // the job title shown in the header: MD, CEO, TL, … (or the level when there is none)
+  roleLabel: roleTitle || ROLE_LABELS[user.role] || user.role,
+  viewOnly: user.role === "Leadership",
   phone: user.phone,
   department: user.department,
   status: user.status,
@@ -21,6 +26,11 @@ const shapeMe = (user, permissions) => ({
   permissions,
   createdAt: user.createdAt,
 });
+
+const titleOf = async (user) =>
+  user?.customRole
+    ? (await CustomRole.findById(user.customRole).select("name").lean().catch(() => null))?.name || ""
+    : "";
 
 // Generate JWT Token
 const generateToken = (user) => {
@@ -96,7 +106,7 @@ export const login = async (req, res) => {
       success: true,
       message: "Login successful",
       data: {
-        ...shapeMe(user, permissions),
+        ...shapeMe(user, permissions, await titleOf(user)),
         token,
       },
     });
@@ -125,7 +135,7 @@ export const getMyProfile = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Profile fetched successfully",
-      data: shapeMe(user, await resolvePermissions(user)),
+      data: shapeMe(user, await resolvePermissions(user), await titleOf(user)),
     });
   } catch (error) {
     console.error("Profile Error:", error);
@@ -172,7 +182,7 @@ export const updateMyProfile = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      data: shapeMe(user, await resolvePermissions(user)),
+      data: shapeMe(user, await resolvePermissions(user), await titleOf(user)),
     });
   } catch (error) {
     if (error.name === "ValidationError") {

@@ -16,10 +16,10 @@ const escapeRegex = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const peopleFilter = (req) =>
   req.user.role === "SuperAdmin"
     ? {}
-    : { $or: [{ _id: req.user._id }, { admin_id: req.user._id }, { createdBy: req.user._id, admin_id: null, role: { $ne: "SuperAdmin" } }] };
+    : { $or: [{ _id: req.adminId }, { admin_id: req.adminId }, { createdBy: req.adminId, admin_id: null, role: { $ne: "SuperAdmin" } }] };
 
 // log entries the requester may see
-const logFilter = (req) => (req.user.role === "SuperAdmin" ? {} : { admin_id: req.user._id });
+const logFilter = (req) => (req.user.role === "SuperAdmin" ? {} : { admin_id: req.adminId });
 
 // POST /api/activity/view  { page, label } — any logged-in user
 export const recordPageView = async (req, res) => {
@@ -49,7 +49,7 @@ export const getActivityUsers = async (req, res) => {
   try {
     const filter = { ...peopleFilter(req) };
     const and = [];
-    if (req.query.role && ["SuperAdmin", "Admin", "Manager", "User"].includes(req.query.role)) and.push({ role: req.query.role });
+    if (req.query.role && ["SuperAdmin", "Admin", "Leadership", "Manager", "User"].includes(req.query.role)) and.push({ role: req.query.role });
     if (req.query.search) {
       const rx = new RegExp(escapeRegex(String(req.query.search).trim()), "i");
       and.push({ $or: [{ name: rx }, { email: rx }, { department: rx }] });
@@ -144,7 +144,7 @@ export const getActivityLogs = async (req, res) => {
       filter.user = req.query.userId;
     }
     if (req.query.type && ACTIVITY_TYPES.includes(req.query.type)) filter.type = req.query.type;
-    if (req.query.role && ["SuperAdmin", "Admin", "Manager", "User"].includes(req.query.role)) filter.role = req.query.role;
+    if (req.query.role && ["SuperAdmin", "Admin", "Leadership", "Manager", "User"].includes(req.query.role)) filter.role = req.query.role;
     if (req.query.from || req.query.to) {
       filter.at = {};
       if (req.query.from) {

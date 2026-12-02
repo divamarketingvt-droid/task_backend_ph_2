@@ -12,7 +12,7 @@ const rolePermissionSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["Manager", "User"],
+      enum: ["Leadership", "Manager", "User"],
       required: true,
     },
     permissions: {

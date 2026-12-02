@@ -54,6 +54,7 @@ export const renderTaskList = ({ tasks, kind, filter, page, zone }) => {
     const who = kind === "b" ? ` · 👤 ${esc(t.assignedUser || "—")}` : "";
     lines.push(
       `${n}. ${STATUS_ICON[t.status] || ""}${PRIORITY_ICON[t.priority] || ""} <b>${esc(cut(t.name, 60))}</b>` +
+        `${t.taskNo ? ` <code>Task${t.taskNo}</code>` : ""}` +
         `${t.referenceId ? ` <code>${esc(t.referenceId)}</code>` : ""}` +
         `${due ? `\n    📅 ${due}${isOverdue(t, zone) ? " ⚠️ overdue" : ""}` : ""}${who}`
     );
@@ -102,7 +103,7 @@ const statusLabel = (task, to, me) => {
 export const renderTask = ({ task, me, zone, perms }) => {
   const { isManager } = roleOn(task, me);
   const lines = [
-    `<b>${esc(task.name)}</b>${task.referenceId ? `  <code>${esc(task.referenceId)}</code>` : ""}`,
+    `<b>${esc(task.name)}</b>${task.taskNo ? `  <code>Task${task.taskNo}</code>` : ""}${task.referenceId ? `  <code>${esc(task.referenceId)}</code>` : ""}`,
     "",
     `${STATUS_ICON[task.status] || ""} Status: <b>${esc(task.status)}</b>`,
     `${PRIORITY_ICON[task.priority] || ""} Priority: ${esc(task.priority)}`,

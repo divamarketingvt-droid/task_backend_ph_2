@@ -1,6 +1,7 @@
 import Department from "../models/Department.js";
 import Task from "../models/Task.js";
 import Counter from "../models/Counter.js";
+import { nextTaskNo, numberSubtasks } from "./taskNumberService.js";
 
 /* =========================================================
    Task reference IDs per department
@@ -196,4 +197,41 @@ export const peekReworkId = async (orgId, originalRef, code = null) => {
   const counter = await Counter.findOne({ key: reworkKey(orgId, originalRef, code) }).lean();
   const seq = Math.max(counter?.seq || 0, await highestRework(orgId, originalRef, code));
   return `${originalRef}-${code || ""}${seq + 1}`;
+};
+
+/**
+ * Older tasks (created before task numbers) get one, oldest first: Task1, Task2…
+ * and their subtasks Task1.1, Task1.2… Copies of a shared task get the same number.
+ * Their reference IDs (FF1…) are not touched. Safe to run again.
+ */
+export const backfillTaskNumbers = async () => {
+  const missing = { isTaskBank: { $ne: true }, admin_id: { $ne: null } };
+  const tasks = await Task.find({ ...missing, $or: [{ taskNo: null }, { subtasks: { $elemMatch: { no: null } } }] })
+    .sort({ createdAt: 1, _id: 1 })
+    .select("admin_id taskNo taskGroupId subtasks._id subtasks.no")
+    .lean();
+
+  const groupNos = new Map(); // taskGroupId → task number given in this run
+  let numbered = 0;
+  for (const task of tasks) {
+    let taskNo = task.taskNo;
+    if (!taskNo && task.taskGroupId) {
+      taskNo =
+        groupNos.get(String(task.taskGroupId)) ||
+        (await Task.findOne({ taskGroupId: task.taskGroupId, taskNo: { $ne: null } }).select("taskNo").lean())?.taskNo;
+    }
+    if (!taskNo) taskNo = await nextTaskNo(task.admin_id);
+    if (task.taskGroupId) groupNos.set(String(task.taskGroupId), taskNo);
+
+    const subtasks = (task.subtasks || []).map((s) => ({ _id: s._id, no: s.no }));
+    await numberSubtasks(task.admin_id, taskNo, subtasks);
+    const set = { taskNo };
+    subtasks.forEach((s, i) => {
+      set[`subtasks.${i}.no`] = s.no;
+    });
+    // timestamps: false — numbering an old task is not an edit
+    await Task.updateOne({ _id: task._id }, { $set: set }, { timestamps: false });
+    numbered += 1;
+  }
+  return { numbered };
 };

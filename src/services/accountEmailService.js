@@ -55,7 +55,9 @@ export const layout = (title, body) => `
 <div style="background:#F2F8FA;padding:32px 12px;font-family:Segoe UI,Arial,sans-serif;color:#123B5D">
   <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;border:1px solid #D5E7EE">
     <div style="background:linear-gradient(135deg,#002858,#109080);padding:22px 26px;color:#fff">
-      <div style="font-size:12px;letter-spacing:2px;opacity:.8">BizBoard</div>
+      <div style="display:inline-block;padding:5px 9px;border-radius:9px;background:#fff">
+        <img src="${frontendUrl()}/images/bizboard-logo.png" alt="BizBoard TaskFlow" height="22" style="display:block;height:22px;width:auto;border:0;font-size:12px;font-weight:700;color:#0b5160">
+      </div>
       <div style="font-size:20px;font-weight:700;margin-top:4px">${escapeHtml(title)}</div>
     </div>
     <div style="padding:24px 26px;font-size:14px;line-height:1.6">${body}</div>

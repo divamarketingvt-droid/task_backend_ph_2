@@ -48,6 +48,25 @@ export const roomState = (meeting, now = new Date()) => {
 
 export const videoLinkFor = (roomId) => `${frontendUrl()}/meet/${roomId}`;
 
+/* Link shown in a form BEFORE the meeting exists (task form → "Generate link").
+   The server picks the room id and signs it for that user; the meeting saved later
+   takes that room only with a matching signature, so a typed or copied id is never accepted. */
+const reservationSecret = () => process.env.MEETING_LINK_SECRET || process.env.JWT_SECRET || "";
+const signRoom = (userId, roomId) =>
+  crypto.createHmac("sha256", reservationSecret()).update(`room:${userId}:${roomId}`).digest("base64url");
+
+export const reserveVideoRoom = (userId) => {
+  const roomId = crypto.randomBytes(16).toString("base64url");
+  return { roomId, videoLink: videoLinkFor(roomId), token: signRoom(userId, roomId) };
+};
+
+export const isReservedRoomValid = (userId, roomId, token) => {
+  if (!reservationSecret() || !/^[A-Za-z0-9_-]{22}$/.test(String(roomId || "")) || typeof token !== "string") return false;
+  const expected = Buffer.from(signRoom(userId, roomId));
+  const given = Buffer.from(token);
+  return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+};
+
 /** Give the meeting its room + link (once — the link never changes afterwards). */
 export const ensureVideoRoom = (meeting) => {
   if (meeting.videoRoomId) return false;

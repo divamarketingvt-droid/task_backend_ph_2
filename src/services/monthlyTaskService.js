@@ -12,6 +12,33 @@ import MonthlyProgress from "../models/MonthlyProgress.js";
 export const MAX_MONTHLY_TARGET = 1_000_000;
 export const MAX_RANGE_DAYS = 366;
 export const MAX_DAILY_COUNT = 100_000;
+export const MAX_CHECKLIST_ITEMS = 30;
+
+/** Daily checklist items from the form: ["Call 5 clients", …] or [{ _id?, text }] → [{ _id?, text }] | { error } */
+export const parseDailyChecklist = (input) => {
+  if (input === undefined || input === null || input === "") return { items: [] };
+  if (!Array.isArray(input)) return { error: "The daily checklist must be a list of items" };
+  const items = [];
+  for (const raw of input) {
+    const text = String(typeof raw === "object" && raw ? raw.text ?? "" : raw ?? "").trim();
+    if (!text) continue; // empty rows are skipped
+    if (text.length > 200) return { error: "A checklist item can be at most 200 characters" };
+    const id = typeof raw === "object" && raw ? raw._id || raw.id : null;
+    items.push(id && mongoose.Types.ObjectId.isValid(String(id)) ? { _id: String(id), text } : { text });
+  }
+  if (items.length > MAX_CHECKLIST_ITEMS) return { error: `The daily checklist can have at most ${MAX_CHECKLIST_ITEMS} items` };
+  return { items };
+};
+
+export const templateOf = (monthly) =>
+  ((monthly?.toObject ? monthly.toObject() : monthly)?.checklist || []).map((i) => ({ itemId: i._id, text: i.text, done: false }));
+
+/** A day's checklist after the template changed: keep the ticks of items still there, add new ones. */
+export const mergeDayChecklist = (template, current = []) =>
+  template.map((t) => {
+    const was = current.find((c) => (c.itemId && String(c.itemId) === String(t.itemId)) || c.text === t.text);
+    return { itemId: t.itemId, text: t.text, done: Boolean(was?.done) };
+  });
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -92,6 +119,8 @@ export const parseMonthlyConfig = (input) => {
   if (!isWholeNumber(unitPerCheck) || unitPerCheck < 1 || unitPerCheck > MAX_DAILY_COUNT) {
     return { error: "Units per ticked day must be a whole number of at least 1" };
   }
+  const list = parseDailyChecklist(m.checklist);
+  if (list.error) return list;
   return {
     config: {
       year: range.year,
@@ -102,6 +131,7 @@ export const parseMonthlyConfig = (input) => {
       trackingMethod,
       unitPerCheck,
       totalCompleted: 0,
+      checklist: list.items.map(({ text }) => ({ text })),
     },
   };
 };
@@ -137,6 +167,7 @@ export const shapeMonthly = (monthly) => {
     totalDays: daysBetween(startDate, endDate),
     trackingMethod: m.trackingMethod,
     unitPerCheck: m.unitPerCheck || 1,
+    checklist: (m.checklist || []).map((i) => ({ id: i._id, text: i.text })),
     ...summarize(m.target, m.totalCompleted),
   };
 };
@@ -174,9 +205,14 @@ export const todayIn = (timeZone) => {
 export const buildDailyRows = (monthly, records) => {
   const byDate = new Map(records.map((r) => [r.date, r]));
   const { startDate, endDate } = rangeOf(monthly);
+  const template = templateOf(monthly);
   return rangeDates(startDate, endDate).map((date) => {
     const r = byDate.get(date);
+    // a saved day keeps its own items; other days show the current list, nothing ticked
+    const checklist = r?.checklist?.length ? r.checklist : template;
     return {
+      checklist: checklist.map((i) => ({ itemId: i.itemId || null, text: i.text, done: Boolean(i.done) })),
+      checklistDone: checklist.filter((i) => i.done).length,
       date,
       count: r ? r.count : 0,
       checked: r ? Boolean(r.checked) : false,

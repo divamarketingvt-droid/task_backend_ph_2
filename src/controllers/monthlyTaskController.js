@@ -6,6 +6,9 @@ import User from "../models/User.js";
 import {
   MAX_DAILY_COUNT,
   buildDailyRows,
+  mergeDayChecklist,
+  parseDailyChecklist,
+  templateOf,
   isISODate,
   rangeOf,
   recalcMonthlyTotal,
@@ -16,7 +19,8 @@ import {
 /* =========================================================
    Monthly Task — daily progress
    GET /api/tasks/:id/monthly        → every date from start to end (missing = 0) + summary
-   PUT /api/tasks/:id/monthly/:date  → save one day's entry
+   PUT /api/tasks/:id/monthly/:date  → save one day's entry (count / tick / remarks / checklist ticks)
+   PUT /api/tasks/:id/monthly-checklist → change the daily checklist (assignee or creator; from today on)
    Who may edit (decided from the logged-in user's token, never from the request body):
      • the assigned user  → only TODAY's entry
      • the task's creator → any day of the task up to today (corrections)
@@ -90,6 +94,8 @@ const progressPayload = async (req, task) => {
     // the assignee fills in today; the creator can correct earlier days; others only view
     editMode,
     canEdit: editMode !== "none",
+    // the assigned person (and the creator) may change the daily checklist
+    canEditChecklist: editMode !== "none",
     today: todayIn(await userTimeZone(req)),
   };
 };
@@ -152,9 +158,18 @@ export const updateMonthlyProgress = async (req, res) => {
     }
 
     const body = req.body || {};
+    // the entry always belongs to the task's assignee (from the task, not from the request)
+    const key = { task: task._id, user: assigneeId, date };
+    const existing = await MonthlyProgress.findOne(key).lean();
+    const hasChecklist = Array.isArray(body.checklist);
+    // only ticking checklist items → the day's count / tick stay as they are
+    const onlyChecklist = hasChecklist && body.count === undefined && body.checked === undefined;
     let count;
     let checked;
-    if (trackingMethod === "checkbox") {
+    if (onlyChecklist) {
+      count = existing?.count || 0;
+      checked = Boolean(existing?.checked);
+    } else if (trackingMethod === "checkbox") {
       if (typeof body.checked !== "boolean") {
         return res.status(400).json({ success: false, message: "Send checked: true or false for checkbox tracking." });
       }
@@ -178,9 +193,17 @@ export const updateMonthlyProgress = async (req, res) => {
       }
       update.remarks = body.remarks.trim();
     }
+    if (hasChecklist) {
+      // the day's own items (or the current list for a new day); only "done" comes from the request
+      const base = existing?.checklist?.length ? existing.checklist : templateOf(task.monthly);
+      update.checklist = base.map((item) => {
+        const sent = body.checklist.find(
+          (x) => x && ((x.itemId && item.itemId && String(x.itemId) === String(item.itemId)) || (!x.itemId && x.text === item.text))
+        );
+        return { itemId: item.itemId || null, text: item.text, done: sent ? Boolean(sent.done) : Boolean(item.done) };
+      });
+    }
 
-    // the entry always belongs to the task's assignee (from the task, not from the request)
-    const key = { task: task._id, user: assigneeId, date };
     const save = () => MonthlyProgress.findOneAndUpdate(key, { $set: update }, { upsert: true, new: true, runValidators: true });
     try {
       await save();
@@ -191,6 +214,50 @@ export const updateMonthlyProgress = async (req, res) => {
 
     task.monthly.totalCompleted = await recalcMonthlyTotal(task._id, assigneeId);
     res.json({ success: true, message: "Progress saved", data: await progressPayload(req, task) });
+  } catch (error) {
+    const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
+    res.status(status).json({ success: false, message: error.message });
+  }
+};
+
+/* ==================== PUT /api/tasks/:id/monthly-checklist ==================== */
+// { items: [{ _id?, text }] } — the same list shows under every day. The assigned person
+// (or the creator) changes it when more / different items are needed: today and later days
+// follow the new list (today's ticks are kept); earlier days keep what they had.
+export const updateMonthlyChecklist = async (req, res) => {
+  try {
+    const task = await findMonthlyTask(req, res);
+    if (!task) return;
+    if (editModeOf(req, task) === "none") {
+      return res.status(403).json({
+        success: false,
+        message: task.status === "Completed"
+          ? "This task is already completed, so its checklist is locked."
+          : "Only the assigned user or the task's creator can change the daily checklist.",
+      });
+    }
+    const parsed = parseDailyChecklist(req.body?.items);
+    if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+
+    const known = new Set((task.monthly.checklist || []).map((i) => String(i._id)));
+    task.monthly.checklist = parsed.items.map((i) => (i._id && known.has(String(i._id)) ? { _id: i._id, text: i.text } : { text: i.text }));
+    task.markModified("monthly.checklist");
+    await task.save();
+
+    // today (and any later day already saved) follows the new list
+    const assigneeId = task.assignedTo?._id || task.assignedTo;
+    if (assigneeId) {
+      const today = todayIn(await userTimeZone(req));
+      const template = templateOf(task.monthly);
+      const days = await MonthlyProgress.find({ task: task._id, user: assigneeId, date: { $gte: today } });
+      await Promise.all(
+        days.map((d) => {
+          d.checklist = mergeDayChecklist(template, d.checklist);
+          return d.save();
+        })
+      );
+    }
+    res.json({ success: true, message: "Daily checklist saved", data: await progressPayload(req, task) });
   } catch (error) {
     const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
     res.status(status).json({ success: false, message: error.message });

@@ -7,7 +7,11 @@ const customRoleSchema = new mongoose.Schema(
     admin_id: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     name: { type: String, required: [true, "Role name is required"], trim: true, maxlength: 60 },
     description: { type: String, trim: true, default: "", maxlength: 300 },
-    baseRole: { type: String, enum: ["Manager", "User"], default: "User" },
+    baseRole: { type: String, enum: ["Leadership", "Manager", "User"], default: "User" },
+    // One of BUILT_IN_ROLES (MD, CEO, … Intern): name and level are fixed, it cannot be deleted
+    builtIn: { type: Boolean, default: false },
+    // order on the Roles / Users pages (built-in titles highest first, then the organization's own)
+    rank: { type: Number, default: 100 },
     // null → same permissions as the base role in this organization
     permissions: { type: mongoose.Schema.Types.Mixed, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

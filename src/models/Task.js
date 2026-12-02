@@ -1,13 +1,20 @@
 import mongoose from "mongoose";
+import { nextTaskNo, numberSubtasks } from "../services/taskNumberService.js";
 
 export const TASK_STATUSES = ["To Do", "In Progress", "Review", "Completed"];
 export const TASK_PRIORITIES = ["Low", "Medium", "High", "Critical"];
-export const RECURRENCE_INTERVALS = ["Every day", "Every week", "Every month"];
-export const TASK_TYPES = ["standard", "monthly", "rework"];
+export const RECURRENCE_INTERVALS = ["Every day", "Every week", "Every month", "Every 3 months", "Every 6 months", "Every year"];
+export const TASK_TYPES = ["standard", "monthly", "rework", "recurring"];
 export const TRACKING_METHODS = ["number", "checkbox"];
 
 // Monthly Task — a target for a date range (start → end), tracked day by day
 // (daily entries live in models/MonthlyProgress.js, one per task + user + date)
+// one item of a Monthly Task's daily checklist (own _id: days refer to it)
+const monthlyChecklistItemSchema = new mongoose.Schema(
+  { text: { type: String, required: true, trim: true, maxlength: 200 } },
+  { _id: true }
+);
+
 const monthlySchema = new mongoose.Schema(
   {
     year: { type: Number, required: true, min: 2000, max: 2100 },
@@ -23,6 +30,9 @@ const monthlySchema = new mongoose.Schema(
     unitPerCheck: { type: Number, min: 1, default: 1 },
     // Sum of the daily counts — recalculated from MonthlyProgress after every update
     totalCompleted: { type: Number, min: 0, default: 0 },
+    // Daily checklist: the same items show under every day (e.g. 5 items → 5 to tick each day).
+    // Set by the creator; the assigned person may change it (from today on).
+    checklist: { type: [monthlyChecklistItemSchema], default: [] },
   },
   { _id: false }
 );
@@ -79,6 +89,8 @@ const attachmentSchema = new mongoose.Schema(
 const subtaskSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true },
+    // Subtask number under its task: no 2 of Task7 → "Task7.2" (set automatically)
+    no: { type: Number, default: null },
     completed: { type: Boolean, default: false },
     assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     dueDate: { type: Date, default: null },
@@ -88,6 +100,23 @@ const subtaskSchema = new mongoose.Schema(
     assignedByName: { type: String, default: "" },
     assignedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
+  },
+  { _id: true }
+);
+
+// 👥 SPOC steps: done one after another — step 2 opens only when step 1's SPOC marks it done
+export const SPOC_STEP_STATUSES = ["locked", "active", "done"];
+const spocStepSchema = new mongoose.Schema(
+  {
+    title: { type: String, required: true, trim: true, maxlength: 200 },
+    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    userName: { type: String, default: "" },
+    status: { type: String, enum: SPOC_STEP_STATUSES, default: "locked" },
+    activatedAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null },
+    completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    completedByName: { type: String, default: "" },
+    note: { type: String, trim: true, maxlength: 1000, default: "" },
   },
   { _id: true }
 );
@@ -115,6 +144,8 @@ const reviewCommentSchema = new mongoose.Schema(
     by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     byName: { type: String, default: "" },
     at: { type: Date, default: Date.now },
+    // files sent with this comment (e.g. attached when sending the task for Review) — also in the task's attachments
+    attachments: { type: [attachmentSchema], default: [] },
   },
   { _id: true }
 );
@@ -123,6 +154,8 @@ const taskSchema = new mongoose.Schema(
   {
     name: { type: String, required: [true, "Task name is required"], trim: true },
     referenceId: { type: String, trim: true, default: "" },
+    // Organization-wide task number: 7 → "Task7" (set automatically; copies of a shared task share it)
+    taskNo: { type: Number, default: null, index: true },
     description: { type: String, default: "" },
     // primary department (first selected) — used by filters, reports and Manager visibility
     department: { type: String, trim: true, default: "", index: true },
@@ -139,7 +172,7 @@ const taskSchema = new mongoose.Schema(
     },
 
     // ⭐⭐⭐ NEW — TASK BANK FLAG
-    // When true, this task is a TEMPLATE saved in the Task Bank (not yet assigned).
+    // When true, this task is a TEMPLATE saved in the TaskHub (not yet assigned).
     // When false (default), this is a real assigned task.
     isTaskBank: {
       type: Boolean,
@@ -155,7 +188,7 @@ const taskSchema = new mongoose.Schema(
     // Tasks cloned for multi-user assignment share this id
     taskGroupId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
 
-    // Task Bank template this task was assigned from (if any)
+    // TaskHub template this task was assigned from (if any)
     sourceTemplate: { type: mongoose.Schema.Types.ObjectId, ref: "TaskBank", default: null },
 
     // Start → end (end = dueDate + dueTime); the card shows the length: "7 hours" / "3 days"
@@ -190,14 +223,35 @@ const taskSchema = new mongoose.Schema(
       referenceId: { type: String, default: "" },
       name: { type: String, default: "" },
       departments: { type: [String], default: [] },
+      // why the work is being redone — written by the assigner, shown to the assignee
+      reason: { type: String, trim: true, maxlength: 2000, default: "" },
     },
     monthly: { type: monthlySchema, default: null },
 
     recurring: { type: Boolean, default: false },
     recurrenceInterval: { type: String, enum: RECURRENCE_INTERVALS, default: "Every week" },
+    // Recurring task (taskType "recurring"): when it is completed the next one is created (services/recurringService.js)
+    recurrence: {
+      seriesId: { type: mongoose.Schema.Types.ObjectId, default: null }, // the first task of the series
+      occurrence: { type: Number, default: 1 },                          // 1, 2, 3…
+      until: { type: Date, default: null },                              // optional: no new ones start after this day
+      nextTaskId: { type: mongoose.Schema.Types.ObjectId, default: null }, // set once the next one exists (never twice)
+      nextGroupId: { type: mongoose.Schema.Types.ObjectId, default: null }, // shared task: the next copies' group
+    },
 
     attachments: { type: [attachmentSchema], default: [] },
     subtasks: { type: [subtaskSchema], default: [] },
+    spocSteps: { type: [spocStepSchema], default: [] },
+    // Dependency: Review / Completed only after every subtask is completed (services/taskDependencyService.js)
+    requireSubtasksDone: { type: Boolean, default: false },
+    // Subtask made with the full task form → its main task. It shares the main task's taskNo
+    // and has its own subNo: Task7 → Task7.1, Task7.2… (copies of a shared subtask share both)
+    parentTask: { type: mongoose.Schema.Types.ObjectId, ref: "Task", default: null, index: true },
+    parentGroupId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    parentName: { type: String, default: "" },
+    subNo: { type: Number, default: null },
+    // Meeting scheduled for this task from the task form (copies of a shared task share it)
+    meeting: { type: mongoose.Schema.Types.ObjectId, ref: "Meeting", default: null },
     checklist: { type: [checklistItemSchema], default: [] },
     customFields: { type: [customFieldSchema], default: [] },
 
@@ -231,6 +285,28 @@ const taskSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Every assigned task gets a task number and every subtask a number under it.
+// Runs on save() and create(), and on insertMany (which validates each document).
+taskSchema.pre("validate", async function assignTaskNumbers() {
+  if (this.isTaskBank || !this.admin_id) return;
+  if (!this.taskNo && this.taskGroupId) {
+    // another copy of this shared task may already have one
+    const sibling = await this.constructor
+      .findOne({ taskGroupId: this.taskGroupId, taskNo: { $ne: null }, _id: { $ne: this._id } })
+      .select("taskNo")
+      .lean();
+    if (sibling) this.taskNo = sibling.taskNo;
+  }
+  if (!this.taskNo) this.taskNo = await nextTaskNo(this.admin_id);
+  if ((this.subtasks || []).some((s) => !s.no)) await numberSubtasks(this.admin_id, this.taskNo, this.subtasks);
+});
+
+// Task card shows its meeting (date, time, join link) — loaded with every task query
+export const TASK_MEETING_FIELDS = "title meetingDate startTime endTime meetingType location videoLink status";
+taskSchema.pre(/^find/, function populateMeeting() {
+  if (!this._mongooseOptions.populate?.meeting) this.populate("meeting", TASK_MEETING_FIELDS);
+});
 
 const Task = mongoose.model("Task", taskSchema);
 export default Task;
