@@ -23,13 +23,19 @@ const LAST_USED_WRITE_MS = 60 * 1000;
 
 export const authenticateIntegration = async (req, res, next) => {
   try {
-    const header = req.get("authorization") || "";
-    const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
-    if (!match) {
+    // Either  X-Api-Key: bbz_…  (Apollo style)  or  Authorization: Bearer bbz_…
+    const apiKeyHeader = (req.get("x-api-key") || "").trim();
+    const match = /^Bearer\s+(\S+)\s*$/i.exec(req.get("authorization") || "");
+    const token = apiKeyHeader || (match && match[1]);
+    if (!token) {
       res.set("WWW-Authenticate", 'Bearer realm="blizz-board-api"');
-      return fail(res, 401, "missing_token", "Missing API token. Send the header  Authorization: Bearer <your API token>");
+      return fail(
+        res,
+        401,
+        "missing_token",
+        "Missing API key. Send the header  X-Api-Key: <your API key>  (or  Authorization: Bearer <your API key>)"
+      );
     }
-    const token = match[1];
 
     if (!TOKEN_SHAPE.test(token)) {
       res.set("WWW-Authenticate", 'Bearer error="invalid_token"');

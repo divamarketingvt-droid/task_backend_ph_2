@@ -16,22 +16,22 @@ export const MAX_SPOC_STEPS = 20;
  */
 export const parseSpocSteps = async (input, resolveUser) => {
   if (input === undefined || input === null || input === "") return { steps: null }; // not sent
-  if (!Array.isArray(input)) return { error: "SPOC steps must be a list" };
+  if (!Array.isArray(input)) return { error: "SOP steps must be a list" };
   const rows = input.filter((r) => r && (String(r.title || "").trim() || r.user));
-  if (rows.length > MAX_SPOC_STEPS) return { error: `A task can have up to ${MAX_SPOC_STEPS} SPOC steps` };
+  if (rows.length > MAX_SPOC_STEPS) return { error: `A task can have up to ${MAX_SPOC_STEPS} SOP steps` };
 
   const steps = [];
   for (const [i, row] of rows.entries()) {
     const title = String(row.title || "").trim().slice(0, 200);
-    if (!title) return { error: `SPOC step ${i + 1}: enter what this step is` };
-    if (!row.user) return { error: `SPOC step ${i + 1}: pick the SPOC (person) for this step` };
+    if (!title) return { error: `SOP step ${i + 1}: enter what this step is` };
+    if (!row.user) return { error: `SOP step ${i + 1}: pick the SOP (person) for this step` };
     let user;
     try {
       user = await resolveUser(row.user);
     } catch (error) {
-      return { error: `SPOC step ${i + 1}: ${error.message}` };
+      return { error: `SOP step ${i + 1}: ${error.message}` };
     }
-    if (!user) return { error: `SPOC step ${i + 1}: the SPOC was not found in your organization` };
+    if (!user) return { error: `SOP step ${i + 1}: the SOP was not found in your organization` };
     steps.push({ ...(row._id ? { _id: String(row._id) } : {}), title, user: user._id, userName: user.name || user.email || "" });
   }
   return { steps };

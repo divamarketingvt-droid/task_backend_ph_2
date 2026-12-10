@@ -91,7 +91,7 @@ test("steps open one after another; only the active step's SPOC can finish it", 
   // finish all
   await call("PATCH", `/api/tasks/${t.id}/spoc/${t.spocSteps[1]._id}`, tok("b"), { done: true });
   const last = await call("PATCH", `/api/tasks/${t.id}/spoc/${t.spocSteps[2]._id}`, tok("c"), { done: true });
-  assert.equal(last.data.message, "All SPOC steps are done");
+  assert.equal(last.data.message, "All SOP steps are done");
   assert.deepEqual(last.data.data[0].spocSteps.map((s) => s.status), ["done", "done", "done"]);
 });
 
@@ -117,7 +117,7 @@ test("editing keeps finished steps and opens the right one", async () => {
 test("bad SPOC steps are refused", async () => {
   const noUser = await call("POST", "/api/tasks", T.admin, { name: "x", assignedUser: "a@e.io", department: "Sales", spocSteps: [{ title: "Step" }] });
   assert.equal(noUser.status, 400);
-  assert.match(noUser.data.message, /pick the SPOC/);
+  assert.match(noUser.data.message, /pick the SOP/);
   const stranger = await call("POST", "/api/tasks", T.admin, { name: "x", assignedUser: "a@e.io", department: "Sales", spocSteps: [{ title: "Step", user: "nobody@x.io" }] });
   assert.equal(stranger.status, 400);
 });

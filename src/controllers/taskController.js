@@ -2033,7 +2033,7 @@ export const updateSpocStep = async (req, res) => {
     const task = await Task.findOne({ _id: req.params.id, ...req.scope });
     if (!task) return res.status(404).json({ success: false, message: "Task not found" });
     const index = (task.spocSteps || []).findIndex((s) => String(s._id) === String(req.params.stepId));
-    if (index === -1) return res.status(404).json({ success: false, message: "SPOC step not found" });
+    if (index === -1) return res.status(404).json({ success: false, message: "SOP step not found" });
     const step = task.spocSteps[index];
     const me = String(req.user._id);
     const isManager = canModifyTask(req, task);
@@ -2045,7 +2045,7 @@ export const updateSpocStep = async (req, res) => {
         return res.status(400).json({ success: false, message: `Step ${index} must be done before Step ${index + 1} can start` });
       }
       if (String(step.user) !== me && !isManager) {
-        return res.status(403).json({ success: false, message: `Only ${step.userName || "the SPOC of this step"} can mark this step done` });
+        return res.status(403).json({ success: false, message: `Only ${step.userName || "the SOP of this step"} can mark this step done` });
       }
     } else {
       if (!isManager) return res.status(403).json({ success: false, message: "Only the person who assigned the task, a Manager or an Admin can reopen a step" });
@@ -2095,9 +2095,9 @@ export const updateSpocStep = async (req, res) => {
     const message = !done
       ? `Step ${index + 1} reopened`
       : opened
-        ? `Step ${index + 1} done — Step ${opened.stepNo} is now with ${task.spocSteps[opened.stepNo - 1].userName || "its SPOC"}`
+        ? `Step ${index + 1} done — Step ${opened.stepNo} is now with ${task.spocSteps[opened.stepNo - 1].userName || "its SOP"}`
         : index + 1 === task.spocSteps.length
-          ? "All SPOC steps are done"
+          ? "All SOP steps are done"
           : `Step ${index + 1} done`;
     res.json({ success: true, message, data: tasks.map(shapeTask) });
   } catch (error) {

@@ -694,6 +694,6 @@ export const notifySpocStepDone = safe(async (task, step, stepNo, actor) => {
     taskName: task.name,
     actor: actor?._id || null,
     actorName: actor?.name || "",
-    message: `${actor?.name || "The SPOC"} completed Step ${stepNo} (${step.title}) in "${task.name}"`,
+    message: `${actor?.name || "The SOP"} completed Step ${stepNo} (${step.title}) in "${task.name}"`,
   });
 });

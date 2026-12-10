@@ -128,6 +128,18 @@ describe("Zoho API authentication", () => {
     assert.equal(fake.data.code, "invalid_token");
   });
 
+  test("the key also works in the X-Api-Key header (Apollo style)", async () => {
+    const ok = await call("GET", "/api/zoho/tasks", { headers: { "X-Api-Key": K.a } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const bad = await call("GET", "/api/zoho/tasks", { headers: { "X-Api-Key": "bbz_" + "A".repeat(43) } });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.data.code, "invalid_token");
+    const jwtTry = await call("GET", "/api/zoho/tasks", { headers: { "X-Api-Key": J.adminA } });
+    assert.equal(jwtTry.status, 401);
+    // an API key in X-Api-Key is still refused by the normal app routes
+    assert.equal((await call("GET", "/api/tasks", { headers: { "X-Api-Key": K.a } })).status, 401);
+  });
+
   test("an integration token is not accepted by the normal app routes", async () => {
     assert.equal((await call("GET", "/api/tasks", { token: K.a })).status, 401);
     assert.equal((await call("GET", "/api/users", { token: K.a })).status, 401);

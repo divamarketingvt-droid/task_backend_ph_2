@@ -30,15 +30,22 @@ https://task-backend-mn8a.onrender.com/api/zoho/tasks
 
 ## 2. Authentication
 
-Send these two headers on every request:
+Send your API key in a header on every request, like Apollo's API. Either of these works:
 
 ```
-Authorization: Bearer YOUR_API_TOKEN
+X-Api-Key: YOUR_API_KEY
 Content-Type: application/json
 ```
 
+```
+Authorization: Bearer YOUR_API_KEY
+Content-Type: application/json
+```
+
+**Getting a key:** log in as the Admin, open **API Keys** in the sidebar, click **Create API key**, and copy the key. It is shown only once.
+
 - An API token looks like `bbz_` followed by 43 characters, for example `bbz_Xr4…`.
-- The token is sent **only** in the `Authorization` header. It is never accepted in the URL.
+- The key is sent **only** in the `X-Api-Key` or `Authorization` header. It is never accepted in the URL.
 - Each token belongs to **one organization**, which is an Admin account. It acts as that organization's Admin, so it only ever sees that organization's tasks, users and departments.
 - Each token carries **permissions**:
 
