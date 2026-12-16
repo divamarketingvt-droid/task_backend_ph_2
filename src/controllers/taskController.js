@@ -14,7 +14,7 @@ import { checkReservedRoom, createTaskMeeting, findLinkableMeeting, linkTaskMeet
 import { reserveVideoRoom } from "../services/videoRoomService.js";
 import { advanceSpocSteps, mergeSpocSteps, parseSpocSteps, shapeSpocSteps } from "../services/spocService.js";
 import { dependencyBlock } from "../services/taskDependencyService.js";
-import { createNextOccurrence } from "../services/recurringService.js";
+import { createNextOccurrence, parseRecurrenceRule, ruleOf } from "../services/recurringService.js";
 import { computeWorkload, parseDepartments } from "../services/taskFormService.js";
 import { dueDateOf, parseDateRange, parseMonthlyConfig, parseMonthlyTarget, rangeOf, recalcMonthlyTotal, shapeMonthly } from "../services/monthlyTaskService.js";
 import Department from "../models/Department.js";
@@ -587,6 +587,9 @@ const shapeTask = (task) => {
     assignedTo: t.assignedTo?._id || t.assignedTo || null,
     assignedBy: t.assignedBy?._id || t.assignedBy || null,
     assignedByName: t.assignedBy?.name || "",
+    // older tasks have no createdBy: the first status entry, else the assigner
+    createdBy: t.createdBy?._id || t.createdBy || t.statusHistory?.[0]?.changedBy || t.assignedBy?._id || t.assignedBy || null,
+    createdByName: t.createdByName || t.statusHistory?.[0]?.changedByName || t.assignedBy?.name || "",
     taskGroupId: t.taskGroupId || null,
     sourceTemplate: t.sourceTemplate || null,
     description: t.description,
@@ -617,6 +620,11 @@ const shapeTask = (task) => {
             until: t.recurrence?.until ? new Date(t.recurrence.until).toISOString().slice(0, 10) : "",
             seriesId: t.recurrence?.seriesId || t._id,
             nextTaskId: t.recurrence?.nextTaskId || null,
+            weekdays: t.recurrence?.weekdays || [],
+            monthDays: t.recurrence?.monthDays || [],
+            every: t.recurrence?.every || null,
+            unit: t.recurrence?.unit || "",
+            anchor: t.recurrence?.anchor ? new Date(t.recurrence.anchor).toISOString().slice(0, 10) : "",
           }
         : null,
     checklist: (t.checklist || []).map((c) => ({
@@ -752,6 +760,7 @@ export const createTask = async (req, res) => {
     }
     // Recurring: how often + optional "repeat until"; it needs an end date to repeat from
     const isRecurring = taskType === "recurring";
+    let recurrenceRule = {};
     if (isRecurring) {
       if (!RECURRENCE_INTERVALS.includes(recurrenceInterval)) {
         await discardUploads(req);
@@ -765,6 +774,12 @@ export const createTask = async (req, res) => {
         await discardUploads(req);
         return res.status(400).json({ success: false, message: "“Repeat until” must be a valid date" });
       }
+      const parsedRule = parseRecurrenceRule(recurrenceInterval, body);
+      if (parsedRule.error) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: parsedRule.error });
+      }
+      recurrenceRule = parsedRule.rule;
     }
 
     // ⭐ One or more departments (the first is the primary one)
@@ -979,7 +994,14 @@ export const createTask = async (req, res) => {
       recurring: monthlyConfig ? false : isRecurring || Boolean(recurring),
       recurrenceInterval,
       ...(isRecurring
-        ? { recurrence: { occurrence: 1, until: body.recurrenceUntil ? new Date(`${body.recurrenceUntil}T00:00:00.000Z`) : null } }
+        ? {
+            recurrence: {
+              occurrence: 1,
+              until: body.recurrenceUntil ? new Date(`${body.recurrenceUntil}T00:00:00.000Z`) : null,
+              ...recurrenceRule,
+              anchor: body.startDate ? new Date(`${String(body.startDate).slice(0, 10)}T00:00:00.000Z`) : new Date(`${String(dueDate).slice(0, 10)}T00:00:00.000Z`),
+            },
+          }
         : {}),
       taskType,
       monthly: monthlyConfig,
@@ -1528,6 +1550,27 @@ export const updateTask = async (req, res) => {
       }
       task.set("recurrence.until", until ? new Date(`${until}T00:00:00.000Z`) : null);
     }
+    // Recurring: change how often it repeats (interval + week days / dates / every N)
+    if (task.taskType === "recurring" && ["recurrenceInterval", "recurrenceWeekdays", "recurrenceMonthDays", "recurrenceEvery", "recurrenceUnit"].some((k) => body[k] !== undefined)) {
+      const interval = task.recurrenceInterval;
+      if (!RECURRENCE_INTERVALS.includes(interval)) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: `Choose how often it repeats: ${RECURRENCE_INTERVALS.join(", ")}` });
+      }
+      const current = task.recurrence || {};
+      const parsedRule = parseRecurrenceRule(interval, {
+        recurrenceWeekdays: body.recurrenceWeekdays ?? current.weekdays,
+        recurrenceMonthDays: body.recurrenceMonthDays ?? current.monthDays,
+        recurrenceEvery: body.recurrenceEvery ?? current.every,
+        recurrenceUnit: body.recurrenceUnit ?? current.unit,
+      });
+      if (parsedRule.error) {
+        await discardUploads(req);
+        return res.status(400).json({ success: false, message: parsedRule.error });
+      }
+      for (const k of ["weekdays", "monthDays", "every", "unit"]) task.set(`recurrence.${k}`, parsedRule.rule[k] ?? undefined);
+      if (!current.anchor) task.set("recurrence.anchor", task.startDate || task.dueDate || null);
+    }
     // Dependency on/off
     if (body.requireSubtasksDone !== undefined) {
       task.requireSubtasksDone = body.requireSubtasksDone === true || body.requireSubtasksDone === "true";
@@ -1715,7 +1758,7 @@ export const updateTask = async (req, res) => {
             customFields: task.customFields || [],
             requireSubtasksDone: Boolean(task.requireSubtasksDone),
             ...(task.taskType === "recurring"
-              ? { recurrence: { occurrence: task.recurrence?.occurrence || 1, until: task.recurrence?.until || null, seriesId: task.recurrence?.seriesId || null } }
+              ? { recurrence: { occurrence: task.recurrence?.occurrence || 1, until: task.recurrence?.until || null, seriesId: task.recurrence?.seriesId || null, ...ruleOf(task) } }
               : {}),
             spocSteps: (task.spocSteps || []).map((st) => {
               const { _id, ...rest } = st.toObject ? st.toObject() : st;
@@ -1824,7 +1867,9 @@ export const updateTaskStatus = async (req, res) => {
       return res.json({ success: true, message: "Status unchanged", data: shapeTask(task) });
     }
 
-    const isAssigner = isTaskAssigner(req, task);
+    // Admin / Super Admin may complete (or reopen) any task in their scope straight away — no Review step
+    const adminOverride = isOrgAdmin(req);
+    const isAssigner = isTaskAssigner(req, task) || adminOverride;
     const selfAssigned = task.assignedBy && task.assignedTo && String(task.assignedBy) === String(task.assignedTo);
 
     if (status === "Completed") {
@@ -1835,7 +1880,7 @@ export const updateTaskStatus = async (req, res) => {
           message: "Only the person who assigned this task can mark it Completed. Move it to Review and they will check it.",
         });
       }
-      if (from !== "Review" && !selfAssigned) {
+      if (from !== "Review" && !selfAssigned && !adminOverride) {
         return res.status(409).json({
           success: false,
           code: "REVIEW_FIRST",

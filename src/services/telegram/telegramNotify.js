@@ -15,6 +15,9 @@ const ICONS = {
   task_viewed: "👀",
   support_ticket: "🎫",
   support_reply: "💬",
+  mail_request: "📧",
+  mail_connected: "📬",
+  mail_declined: "📭",
 };
 
 // Every in-app notification (Notification post-save) is also sent to the recipient's Telegram

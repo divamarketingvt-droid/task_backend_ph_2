@@ -4,7 +4,11 @@ import express from "express";
 import dns from "node:dns/promises";
 import net from "node:net";
 import multer from "multer";
+import mongoose from "mongoose";
 import MailAccount from "../models/MailAccount.js";
+import MailConnectRequest from "../models/MailConnectRequest.js";
+import User from "../models/User.js";
+import { notifyAdminsMailRequest, notifyEmployeeMailResult } from "../services/mailRequestNotify.js";
 import { rateLimit } from "../middleware/integrationAuth.js";
 import {
   PROVIDERS,
@@ -115,41 +119,196 @@ router.get("/account", async (req, res, next) => {
   }
 });
 
-// POST /api/mail/account — connect (or replace) my mailbox; logs in to IMAP + SMTP first
+/* ---------- who connects a mailbox ----------
+   Employees are not given their mailbox password: they send a request, and their
+   organization's Admin connects it for them (enters the app password) or declines.
+   Admins / Super Admins connect their own mailbox themselves. */
+const canSelfConnect = (user) => ["Admin", "SuperAdmin"].includes(user?.role);
+const orgOf = (user) => (user?.role === "Admin" ? user._id : user?.admin_id || user?.createdBy || null);
+// Admin → members of their organization; Super Admin → anyone but another Super Admin
+const canConnectFor = (admin, target) => {
+  if (!target || String(target._id) === String(admin._id)) return false;
+  if (admin.role === "SuperAdmin") return target.role !== "SuperAdmin";
+  if (admin.role !== "Admin") return false;
+  const targetOrg = target.admin_id || target.createdBy;
+  return Boolean(targetOrg && String(targetOrg) === String(admin._id));
+};
+const adminOnly = (req, res, next) =>
+  canSelfConnect(req.user) ? next() : res.status(403).json({ success: false, code: "admin_only", message: "Only an Admin can do this" });
+
+// logs in to IMAP + SMTP with the given password, then saves the mailbox (encrypted) for `owner`
+const connectMailbox = async (owner, body, displayNameFallback) => {
+  const email = String(body?.email || "").trim().toLowerCase();
+  const password = String(body?.password || "").replace(/\s+/g, ""); // Google shows app passwords with spaces
+  if (!EMAIL_RE.test(email)) throw new MailError("Enter a valid email address");
+  if (password.length < 4 || password.length > 256) throw new MailError("Enter the app password");
+  const servers = resolveServers(body);
+  if (servers.provider === "custom") {
+    await ensurePublicHost(servers.imap.host);
+    await ensurePublicHost(servers.smtp.host);
+  }
+
+  await verifyMailbox({ email, password, ...servers });
+
+  const saveSentCopy = body?.saveSentCopy === undefined ? PROVIDERS[servers.provider].saveSentCopy : Boolean(body.saveSentCopy);
+  closeMailConnection(owner._id);
+  return MailAccount.findOneAndUpdate(
+    { user: owner._id },
+    {
+      user: owner._id,
+      admin_id: owner.admin_id || (owner.role === "Admin" ? owner._id : null),
+      provider: servers.provider,
+      email,
+      displayName: String(body?.displayName || displayNameFallback || "").trim().slice(0, 120),
+      imap: servers.imap,
+      smtp: servers.smtp,
+      saveSentCopy,
+      secret: encryptSecret(password),
+      lastError: "",
+      connectedAt: new Date(),
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+  );
+};
+
+// POST /api/mail/account — connect (or replace) my mailbox: Admin / Super Admin only
 router.post("/account", connectLimit, async (req, res, next) => {
   try {
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "").replace(/\s+/g, ""); // Google shows app passwords with spaces
-    if (!EMAIL_RE.test(email)) throw new MailError("Enter a valid email address");
-    if (password.length < 4 || password.length > 256) throw new MailError("Enter the app password");
-    const servers = resolveServers(req.body);
-    if (servers.provider === "custom") {
-      await ensurePublicHost(servers.imap.host);
-      await ensurePublicHost(servers.smtp.host);
+    if (!canSelfConnect(req.user)) {
+      throw new MailError("Ask your Admin to connect your mailbox: send a request from the Email page", 403, "admin_connects");
     }
-
-    await verifyMailbox({ email, password, ...servers });
-
-    const saveSentCopy = req.body?.saveSentCopy === undefined ? PROVIDERS[servers.provider].saveSentCopy : Boolean(req.body.saveSentCopy);
-    closeMailConnection(req.user._id);
-    const acc = await MailAccount.findOneAndUpdate(
-      { user: req.user._id },
-      {
-        user: req.user._id,
-        admin_id: req.user.admin_id || (req.user.role === "Admin" ? req.user._id : null),
-        provider: servers.provider,
-        email,
-        displayName: String(req.body?.displayName || req.user.name || "").trim().slice(0, 120),
-        imap: servers.imap,
-        smtp: servers.smtp,
-        saveSentCopy,
-        secret: encryptSecret(password),
-        lastError: "",
-        connectedAt: new Date(),
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
-    );
+    const acc = await connectMailbox(req.user, req.body, req.user.name);
     res.status(201).json({ success: true, message: "Mailbox connected", data: publicAccount(acc) });
+  } catch (err) {
+    sendError(res, next, err);
+  }
+});
+
+/* ---------- employee: request ---------- */
+
+const publicRequest = (r) =>
+  r && {
+    _id: r._id,
+    email: r.email,
+    provider: r.provider,
+    note: r.note,
+    status: r.status,
+    reason: r.reason,
+    resolvedByName: r.resolvedByName,
+    resolvedAt: r.resolvedAt,
+    requestedAt: r.createdAt,
+    ...(r.user && r.user.name ? { user: { _id: r.user._id, name: r.user.name, email: r.user.email, department: r.user.department, role: r.user.role } } : {}),
+  };
+
+// GET /api/mail/request — my latest request (and whether I may connect myself)
+router.get("/request", async (req, res, next) => {
+  try {
+    const r = await MailConnectRequest.findOne({ user: req.user._id }).sort({ createdAt: -1 }).lean();
+    res.json({ success: true, data: { canSelfConnect: canSelfConnect(req.user), request: publicRequest(r) || null } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/mail/request { email, provider?, note? } — ask the Admin to connect my mailbox
+router.post("/request", connectLimit, async (req, res, next) => {
+  try {
+    if (canSelfConnect(req.user)) throw new MailError("You can connect your mailbox yourself", 400, "self_connect");
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) throw new MailError("Enter a valid email address");
+    const provider = ["gmail", "zoho", "yahoo", "custom"].includes(req.body?.provider) ? req.body.provider : "";
+    const note = String(req.body?.note || "").trim().slice(0, 500);
+
+    // one open request at a time: a second one updates it (no new notification spam)
+    const open = await MailConnectRequest.findOne({ user: req.user._id, status: "Pending" });
+    if (open) {
+      Object.assign(open, { email, provider, note });
+      await open.save();
+      return res.json({ success: true, message: "Request updated", data: publicRequest(open) });
+    }
+    const request = await MailConnectRequest.create({ user: req.user._id, admin_id: orgOf(req.user), email, provider, note });
+    await notifyAdminsMailRequest(request, req.user);
+    res.status(201).json({ success: true, message: "Request sent to your Admin", data: publicRequest(request) });
+  } catch (err) {
+    sendError(res, next, err);
+  }
+});
+
+// DELETE /api/mail/request — cancel my open request
+router.delete("/request", async (req, res, next) => {
+  try {
+    await MailConnectRequest.updateMany({ user: req.user._id, status: "Pending" }, { status: "Cancelled", resolvedAt: new Date() });
+    res.json({ success: true, message: "Request cancelled" });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ---------- Admin: requests + connect for an employee ---------- */
+
+const validId = (id) => mongoose.Types.ObjectId.isValid(String(id || ""));
+
+// GET /api/mail/requests?status=Pending — my organization's requests
+router.get("/requests", adminOnly, async (req, res, next) => {
+  try {
+    const status = ["Pending", "Connected", "Declined", "Cancelled"].includes(req.query.status) ? req.query.status : "Pending";
+    const filter = { status, ...(req.user.role === "SuperAdmin" ? {} : { admin_id: req.user._id }) };
+    const list = await MailConnectRequest.find(filter)
+      .populate("user", "name email department role admin_id createdBy")
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
+    res.json({ success: true, data: list.filter((r) => r.user && canConnectFor(req.user, r.user)).map(publicRequest) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/mail/users/:userId/account { provider, email, password, … } — Admin connects an employee's mailbox
+router.post("/users/:userId/account", connectLimit, adminOnly, async (req, res, next) => {
+  try {
+    if (!validId(req.params.userId)) throw new MailError("Invalid user", 400);
+    const employee = await User.findById(req.params.userId).select("name email role admin_id createdBy status");
+    if (!canConnectFor(req.user, employee)) throw new MailError("User not found", 404, "not_found");
+    const acc = await connectMailbox(employee, req.body, employee.name);
+    // the employee's open request (if any) is done
+    const open = await MailConnectRequest.find({ user: employee._id, status: "Pending" });
+    await MailConnectRequest.updateMany(
+      { user: employee._id, status: "Pending" },
+      { status: "Connected", resolvedBy: req.user._id, resolvedByName: req.user.name, resolvedAt: new Date() }
+    );
+    await notifyEmployeeMailResult(open[0] || { email: acc.email, admin_id: orgOf(employee) }, employee, { connected: true, adminName: req.user.name });
+    res.status(201).json({ success: true, message: `Mailbox connected for ${employee.name}`, data: publicAccount(acc) });
+  } catch (err) {
+    sendError(res, next, err);
+  }
+});
+
+// DELETE /api/mail/users/:userId/account — Admin disconnects an employee's mailbox
+router.delete("/users/:userId/account", adminOnly, async (req, res, next) => {
+  try {
+    if (!validId(req.params.userId)) throw new MailError("Invalid user", 400);
+    const employee = await User.findById(req.params.userId).select("role admin_id createdBy");
+    if (!canConnectFor(req.user, employee)) throw new MailError("User not found", 404, "not_found");
+    closeMailConnection(employee._id);
+    await MailAccount.deleteOne({ user: employee._id });
+    res.json({ success: true, message: "Mailbox disconnected" });
+  } catch (err) {
+    sendError(res, next, err);
+  }
+});
+
+// POST /api/mail/requests/:id/decline { reason? }
+router.post("/requests/:id/decline", adminOnly, async (req, res, next) => {
+  try {
+    if (!validId(req.params.id)) throw new MailError("Invalid request", 400);
+    const request = await MailConnectRequest.findOne({ _id: req.params.id, status: "Pending" }).populate("user", "name email role admin_id createdBy");
+    if (!request || !canConnectFor(req.user, request.user)) throw new MailError("Request not found", 404, "not_found");
+    const reason = String(req.body?.reason || "").trim().slice(0, 500);
+    Object.assign(request, { status: "Declined", reason, resolvedBy: req.user._id, resolvedByName: req.user.name, resolvedAt: new Date() });
+    await request.save();
+    await notifyEmployeeMailResult(request, request.user, { connected: false, adminName: req.user.name, reason });
+    res.json({ success: true, message: "Request declined", data: publicRequest(request) });
   } catch (err) {
     sendError(res, next, err);
   }

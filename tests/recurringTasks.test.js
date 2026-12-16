@@ -134,3 +134,105 @@ test("shared recurring task: each person's next copy joins one new shared task",
   assert.equal(a.taskNo, b.taskNo);
   assert.notEqual(String(a.assignedTo), String(b.assignedTo));
 });
+
+test("weekly on days: Mon · Wed · Fri → next chosen day; rule carried to the next one", async () => {
+  // 2026-12-07 is a Monday
+  const t = (await recurring("Weekly on days", "2026-12-07", "2026-12-07", { recurrenceWeekdays: [1, 3, 5] })).data.data;
+  assert.deepEqual(t.recurrence.weekdays, [1, 3, 5]);
+  const n1 = (await finish(t.id)).data.nextOccurrence;
+  assert.equal(n1.startDate, "2026-12-09"); // Wednesday
+  const n2 = (await finish(n1.id)).data.nextOccurrence;
+  assert.equal(n2.startDate, "2026-12-11"); // Friday
+  const n3 = (await finish(n2.id)).data.nextOccurrence;
+  assert.equal(n3.startDate, "2026-12-14"); // next Monday
+  const again = (await call("GET", `/api/tasks/${n3.id}`, T.admin)).data.data;
+  assert.deepEqual(again.recurrence.weekdays, [1, 3, 5]);
+  assert.equal(again.recurrenceInterval, "Weekly on days");
+
+  assert.equal((await recurring("Weekly on days", "2026-12-07", "2026-12-07")).status, 400); // no days picked
+});
+
+test("monthly on dates: 5th · 20th, and 31st falls on the month's last day", async () => {
+  const t = (await recurring("Monthly on dates", "2026-12-05", "2026-12-06", { recurrenceMonthDays: [20, 5] })).data.data;
+  assert.deepEqual(t.recurrence.monthDays, [5, 20]);
+  const n1 = (await finish(t.id)).data.nextOccurrence;
+  assert.deepEqual([n1.startDate, n1.dueDate], ["2026-12-20", "2026-12-21"]);
+  const n2 = (await finish(n1.id)).data.nextOccurrence;
+  assert.equal(n2.startDate, "2027-01-05");
+
+  const e = (await recurring("Monthly on dates", "2027-01-31", "2027-01-31", { recurrenceMonthDays: [31] })).data.data;
+  const f = (await finish(e.id)).data.nextOccurrence;
+  assert.equal(f.startDate, "2027-02-28");
+  assert.equal((await finish(f.id)).data.nextOccurrence.startDate, "2027-03-31");
+
+  assert.equal((await recurring("Monthly on dates", "2026-12-05", "2026-12-05", { recurrenceMonthDays: [] })).status, 400);
+});
+
+test("custom: every 3 days · every 2 weeks on Tue/Thu · every 2 months; bad custom refused", async () => {
+  const d = (await recurring("Custom", "2026-12-10", "2026-12-11", { recurrenceEvery: 3, recurrenceUnit: "day" })).data.data;
+  assert.equal((await finish(d.id)).data.nextOccurrence.startDate, "2026-12-13");
+
+  // 2026-12-08 is a Tuesday
+  const w = (await recurring("Custom", "2026-12-08", "2026-12-08", { recurrenceEvery: 2, recurrenceUnit: "week", recurrenceWeekdays: [2, 4] })).data.data;
+  const w1 = (await finish(w.id)).data.nextOccurrence;
+  assert.equal(w1.startDate, "2026-12-10"); // Thursday, same week
+  const w2 = (await finish(w1.id)).data.nextOccurrence;
+  assert.equal(w2.startDate, "2026-12-22"); // Tuesday, two weeks on
+
+  const m = (await recurring("Custom", "2026-11-15", "2026-11-16", { recurrenceEvery: 2, recurrenceUnit: "month" })).data.data;
+  assert.deepEqual(
+    [(await finish(m.id)).data.nextOccurrence.startDate],
+    ["2027-01-15"]
+  );
+
+  assert.equal((await recurring("Custom", "2026-12-10", "2026-12-10", { recurrenceEvery: 0, recurrenceUnit: "day" })).status, 400);
+  assert.equal((await recurring("Custom", "2026-12-10", "2026-12-10", { recurrenceEvery: 2, recurrenceUnit: "fortnight" })).status, 400);
+});
+
+test("edit: change a recurring task to weekly on days", async () => {
+  const t = (await recurring("Every day", "2026-12-07", "2026-12-07")).data.data;
+  const u = await call("PUT", `/api/tasks/${t.id}`, T.admin, { recurrenceInterval: "Weekly on days", recurrenceWeekdays: [4] });
+  assert.equal(u.status, 200, JSON.stringify(u.data));
+  assert.equal((await finish(t.id)).data.nextOccurrence.startDate, "2026-12-10"); // Thursday
+  const bad = await call("PUT", `/api/tasks/${t.id}`, T.admin, { recurrenceInterval: "Monthly on dates" });
+  assert.equal(bad.status, 400);
+});
+
+test("created by: set on create, kept when reassigned and on the next occurrence", async () => {
+  const t = (await recurring("Every day", "2026-12-02", "2026-12-02")).data.data;
+  assert.equal(String(t.createdBy), String(U.admin._id));
+  assert.equal(t.createdByName, "Admin");
+  const next = (await finish(t.id)).data.nextOccurrence;
+  const n = (await call("GET", `/api/tasks/${next.id}`, T.admin)).data.data;
+  assert.equal(String(n.createdBy), String(U.admin._id));
+});
+
+test("Admin completes a task directly (no Review); an assignee still can't; score still required", async () => {
+  const t = (await call("POST", "/api/tasks", T.admin, { name: "Direct", assignedUser: "a@e.io", department: "Sales", startDate: "2026-12-02", dueDate: "2026-12-04" })).data.data;
+  assert.equal((await status(t.id, T.a, "Completed")).status, 403); // assignee: Review first, assigner approves
+  assert.equal((await status(t.id, T.admin, "Completed")).data.code, "SCORE_REQUIRED");
+  const done = await status(t.id, T.admin, "Completed", { score: 9 });
+  assert.equal(done.status, 200, JSON.stringify(done.data));
+  const after = await Task.findById(t.id).lean();
+  assert.equal(after.status, "Completed");
+  assert.equal(after.reviewScore, 9);
+});
+
+test("Shiva (Manager) assigns to Karthi; Karthi sends for Review; an Admin can approve or send back", async () => {
+  const shiva = await User.create({ name: "Shiva", email: "shiva@e.io", role: "Manager", department: "Sales", password: "Pass@123", status: "Active", emailVerified: true, admin_id: U.admin._id, createdBy: U.admin._id });
+  const TS = jwt.sign({ id: shiva._id, role: "Manager" }, process.env.JWT_SECRET);
+  const t = (await call("POST", "/api/tasks", TS, { name: "Shiva's task", assignedUser: "a@e.io", department: "Sales", startDate: "2026-12-02", dueDate: "2026-12-04" })).data.data;
+  assert.ok(t?.id, "Shiva could create the task");
+  await status(t.id, T.a, "In Progress");
+  await status(t.id, T.a, "Review");
+  // Admin sends it back (rework), Karthi resubmits, Admin approves
+  const back = await status(t.id, T.admin, "In Progress", { note: "add totals" });
+  assert.equal(back.status, 200, JSON.stringify(back.data));
+  assert.equal((await Task.findById(t.id).lean()).reworkCount, 1);
+  await status(t.id, T.a, "Review");
+  const ok = await status(t.id, T.admin, "Completed", { score: 8 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  const done = await Task.findById(t.id).lean();
+  assert.equal(done.status, "Completed");
+  assert.equal(done.reviewComments.at(-1).byName, "Admin");
+});

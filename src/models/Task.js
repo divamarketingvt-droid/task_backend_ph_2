@@ -3,7 +3,12 @@ import { nextTaskNo, numberSubtasks } from "../services/taskNumberService.js";
 
 export const TASK_STATUSES = ["To Do", "In Progress", "Review", "Completed"];
 export const TASK_PRIORITIES = ["Low", "Medium", "High", "Critical"];
-export const RECURRENCE_INTERVALS = ["Every day", "Every week", "Every month", "Every 3 months", "Every 6 months", "Every year"];
+export const RECURRENCE_INTERVALS = [
+  "Every day", "Every week", "Every month", "Every 3 months", "Every 6 months", "Every year",
+  // rule-based (recurrence.weekdays / monthDays / every / unit — services/recurringService.js)
+  "Weekly on days", "Monthly on dates", "Custom",
+];
+export const RECURRENCE_UNITS = ["day", "week", "month", "year"];
 export const TASK_TYPES = ["standard", "monthly", "rework", "recurring"];
 export const TRACKING_METHODS = ["number", "checkbox"];
 
@@ -184,6 +189,9 @@ const taskSchema = new mongoose.Schema(
     assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     assignedAt: { type: Date, default: Date.now },
+    // who created the task (never changes; "assignedBy" changes when it is reassigned)
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    createdByName: { type: String, default: "" },
 
     // Tasks cloned for multi-user assignment share this id
     taskGroupId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
@@ -237,6 +245,12 @@ const taskSchema = new mongoose.Schema(
       until: { type: Date, default: null },                              // optional: no new ones start after this day
       nextTaskId: { type: mongoose.Schema.Types.ObjectId, default: null }, // set once the next one exists (never twice)
       nextGroupId: { type: mongoose.Schema.Types.ObjectId, default: null }, // shared task: the next copies' group
+      // rule-based repeats ("Weekly on days" / "Monthly on dates" / "Custom")
+      weekdays: { type: [Number], default: undefined },   // 0 = Sunday … 6 = Saturday
+      monthDays: { type: [Number], default: undefined },  // 1…31 (31 = the last day in shorter months)
+      every: { type: Number, default: undefined },        // Custom: every N …
+      unit: { type: String, enum: RECURRENCE_UNITS, default: undefined }, // … days / weeks / months / years
+      anchor: { type: Date, default: null },              // first start of the series: "every N" counts from it
     },
 
     attachments: { type: [attachmentSchema], default: [] },
@@ -289,6 +303,12 @@ const taskSchema = new mongoose.Schema(
 // Every assigned task gets a task number and every subtask a number under it.
 // Runs on save() and create(), and on insertMany (which validates each document).
 taskSchema.pre("validate", async function assignTaskNumbers() {
+  // creator: the person behind the task's first status entry (else whoever assigned it)
+  if (this.isNew && !this.createdBy) {
+    const first = this.statusHistory?.[0];
+    this.createdBy = first?.changedBy || this.assignedBy || null;
+    if (!this.createdByName) this.createdByName = first?.changedByName || "";
+  }
   if (this.isTaskBank || !this.admin_id) return;
   if (!this.taskNo && this.taskGroupId) {
     // another copy of this shared task may already have one

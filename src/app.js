@@ -29,6 +29,7 @@ import activityRoutes from "./routes/activityRoutes.js";
 import zohoRoutes from "./routes/zohoRoutes.js";
 import integrationTokenRoutes from "./routes/integrationTokenRoutes.js";
 import mailRoutes from "./routes/mailRoutes.js";
+import workScheduleRoutes from "./routes/workScheduleRoutes.js";
 import { trackActivity } from "./services/activityService.js";
 import { getConnectUrl, oauthCallback } from "./controllers/googleConnectController.js";
 import { authorize } from "./middleware/role.js";
@@ -176,6 +177,9 @@ app.use("/api/integrations/tokens", ...protect, integrationTokenRoutes);
 
 // Email: my own Gmail / Zoho Mail / Yahoo Mail mailbox (read over IMAP, send over SMTP)
 app.use("/api/mail", ...protect, mailRoutes);
+
+// Work Scheduler: planned work per day (own; Admin / MD-CEO see the whole organization)
+app.use("/api/work-schedules", ...protect, workScheduleRoutes);
 
 // Activity: pages opened / logout (everyone); Activity page (Admin / SuperAdmin)
 app.use("/api/activity", ...protect, activityRoutes);

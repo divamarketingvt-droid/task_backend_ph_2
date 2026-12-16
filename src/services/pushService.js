@@ -41,12 +41,17 @@ const TITLES = {
   task_subtask: "New subtask",
   support_ticket: "New support ticket",
   support_reply: "Support reply",
+  mail_request: "Email connection request",
+  mail_connected: "Your mailbox is connected",
+  mail_declined: "Email request declined",
 };
 
 // Same targets as the bell panel (components/NotificationBell.jsx → linkFor)
 const urlFor = (type, role) => {
   if (type === "support_ticket") return role === "SuperAdmin" ? "/superadmin/dashboard" : "/dashboard/support";
   if (type === "support_reply") return "/dashboard/support";
+  if (type === "mail_request") return "/dashboard";
+  if (type === "mail_connected" || type === "mail_declined") return "/dashboard/email";
   return "/dashboard/tasks";
 };
 

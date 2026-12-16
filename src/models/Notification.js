@@ -8,6 +8,7 @@ export const NOTIFICATION_TYPES = [
   "task_assigned", "task_reassigned", "task_reminder", "task_overdue", "task_status",
   "task_completed", "task_rework", "task_subtask", "task_spoc", "task_viewed", "task_comment",
   "support_ticket", "support_reply",
+  "mail_request", "mail_connected", "mail_declined",
 ];
 
 const notificationSchema = new mongoose.Schema(

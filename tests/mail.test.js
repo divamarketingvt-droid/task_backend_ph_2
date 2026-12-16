@@ -154,9 +154,36 @@ describe("Email module", () => {
     assert.deepEqual(r.data.data.map((p) => p.id), ["gmail", "zoho", "yahoo", "custom"]);
   });
 
+  test("an employee cannot enter a mailbox password: they request, the Admin is told", async () => {
+    resetRateLimits();
+    const self = await call("POST", "/api/mail/account", { token: J.user, json: { provider: "gmail", email: "me@gmail.com", password: GOOD_PASSWORD } });
+    assert.equal(self.status, 403);
+    assert.equal(self.data.code, "admin_connects");
+
+    const st = await call("GET", "/api/mail/request", { token: J.user });
+    assert.equal(st.data.data.canSelfConnect, false);
+    assert.equal(st.data.data.request, null);
+
+    const Notification = (await import("../src/models/Notification.js")).default;
+    const before = await Notification.countDocuments({ recipient: U.admin._id, type: "mail_request" });
+    const r = await call("POST", "/api/mail/request", { token: J.user, json: { email: "Me@Gmail.com", provider: "gmail", note: "work inbox" } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.data.status, "Pending");
+    // asking again updates the same request (no second notification)
+    assert.equal((await call("POST", "/api/mail/request", { token: J.user, json: { email: "me@gmail.com", provider: "gmail" } })).status, 200);
+    assert.equal(await Notification.countDocuments({ recipient: U.admin._id, type: "mail_request" }), before + 1);
+
+    // Admin sees it; employees can't list requests or connect for others
+    const list = await call("GET", "/api/mail/requests", { token: J.admin });
+    assert.equal(list.data.data.length, 1);
+    assert.equal(list.data.data[0].user.email, "w@z.io");
+    assert.equal((await call("GET", "/api/mail/requests", { token: J.user })).status, 403);
+    assert.equal((await call("POST", `/api/mail/users/${U.mgr._id}/account`, { token: J.user, json: {} })).status, 403);
+  });
+
   test("wrong app password is refused and nothing is saved", async () => {
     resetRateLimits();
-    const r = await call("POST", "/api/mail/account", { token: J.user, json: { provider: "gmail", email: "me@gmail.com", password: "wrong-pass" } });
+    const r = await call("POST", `/api/mail/users/${U.user._id}/account`, { token: J.admin, json: { provider: "gmail", email: "me@gmail.com", password: "wrong-pass" } });
     assert.equal(r.status, 400);
     assert.equal(r.data.code, "auth_failed");
     assert.equal(await MailAccount.countDocuments({ user: U.user._id }), 0);
@@ -164,13 +191,19 @@ describe("Email module", () => {
 
   test("connect Gmail: password stored encrypted and never returned", async () => {
     // Google shows app passwords as "abcd efgh ijkl mnop" — spaces are removed
-    const r = await call("POST", "/api/mail/account", { token: J.user, json: { provider: "gmail", email: "Me@Gmail.com", password: "abcd efgh ijkl mnop" } });
+    const r = await call("POST", `/api/mail/users/${U.user._id}/account`, { token: J.admin, json: { provider: "gmail", email: "Me@Gmail.com", password: "abcd efgh ijkl mnop" } });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.data.email, "me@gmail.com");
     assert.equal(r.data.data.imap.host, "imap.gmail.com");
     assert.equal(r.data.data.saveSentCopy, false);
     const text = JSON.stringify(r.data);
     assert.ok(!text.includes(GOOD_PASSWORD) && !text.includes("secret"));
+
+    // the employee's request is done and they are told
+    const st = await call("GET", "/api/mail/request", { token: J.user });
+    assert.equal(st.data.data.request.status, "Connected");
+    const Notification = (await import("../src/models/Notification.js")).default;
+    assert.equal(await Notification.countDocuments({ recipient: U.user._id, type: "mail_connected" }), 1);
 
     const doc = await MailAccount.findOne({ user: U.user._id }).lean();
     assert.ok(!JSON.stringify(doc).includes(GOOD_PASSWORD));
@@ -187,8 +220,8 @@ describe("Email module", () => {
   test("custom server cannot point at this machine or a private network", async () => {
     resetRateLimits();
     for (const host of ["localhost", "127.0.0.1", "mail.internal"]) {
-      const r = await call("POST", "/api/mail/account", {
-        token: J.mgr,
+      const r = await call("POST", `/api/mail/users/${U.mgr._id}/account`, {
+        token: J.admin,
         json: { provider: "custom", email: "me@corp.com", password: GOOD_PASSWORD, imap: { host, port: 993 }, smtp: { host: "smtp.corp.com", port: 465 } },
       });
       assert.equal(r.status, 400, host);
@@ -263,7 +296,7 @@ describe("Email module", () => {
 
   test("Yahoo: a copy is saved in Sent", async () => {
     resetRateLimits();
-    const c = await call("POST", "/api/mail/account", { token: J.mgr, json: { provider: "yahoo", email: "boss@yahoo.com", password: GOOD_PASSWORD } });
+    const c = await call("POST", `/api/mail/users/${U.mgr._id}/account`, { token: J.admin, json: { provider: "yahoo", email: "boss@yahoo.com", password: GOOD_PASSWORD } });
     assert.equal(c.status, 201);
     const form = new FormData();
     form.append("to", "x@client.com");
@@ -287,6 +320,17 @@ describe("Email module", () => {
     const r = await call("DELETE", "/api/mail/account", { token: J.mgr });
     assert.equal(r.status, 200);
     assert.equal(await MailAccount.countDocuments({ user: U.mgr._id }), 0);
+  });
+
+  test("Admin declines a request; the employee sees the reason", async () => {
+    resetRateLimits();
+    await call("POST", "/api/mail/request", { token: J.mgr, json: { email: "boss@yahoo.com" } });
+    const [req] = (await call("GET", "/api/mail/requests", { token: J.admin })).data.data;
+    const d = await call("POST", `/api/mail/requests/${req._id}/decline`, { token: J.admin, json: { reason: "Use the shared inbox" } });
+    assert.equal(d.status, 200);
+    const st = (await call("GET", "/api/mail/request", { token: J.mgr })).data.data.request;
+    assert.equal(st.status, "Declined");
+    assert.equal(st.reason, "Use the shared inbox");
   });
 
   test("changed server key → reconnect_required", async () => {
