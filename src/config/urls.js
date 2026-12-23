@@ -10,7 +10,10 @@ export const PRODUCTION_BACKEND_URL = "https://blizz-board-backend.onrender.com"
 
 // Hostinger deployment — always allowed by CORS, even if CORS_ORIGINS is not set on the server
 export const HOSTINGER_FRONTEND_URL = "https://tempered-mediumaquamarine-swan-77.hostingersite.com";
-export const HOSTINGER_BACKEND_URL = "https://decent-lightgreen-goshawk-96.hostingersite.com";
+export const HOSTINGER_BACKEND_URL = "https://api.ebizboard.com";
+
+// Own domain — always allowed by CORS (with and without www)
+export const CUSTOM_DOMAIN_FRONTEND_URLS = ["https://ebizboard.com", "https://www.ebizboard.com"];
 
 const clean = (url) => String(url || "").trim().replace(/\/+$/, "");
 

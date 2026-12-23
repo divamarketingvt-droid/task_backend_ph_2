@@ -284,6 +284,13 @@ const taskSchema = new mongoose.Schema(
     reworkCount: { type: Number, default: 0 },
     // Score 1–10 the assigner gave when approving the task — added to the assignee's points
     reviewScore: { type: Number, min: 1, max: 10, default: null },
+    // why it was finished after its end date — asked once, when it is sent for Review / completed late
+    overdueReason: {
+      text: { type: String, trim: true, maxlength: 1000, default: "" },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      byName: { type: String, default: "" },
+      at: { type: Date, default: null },
+    },
     // Every review comment (newest last) — the latest one is shown on the assignee's task card
     reviewComments: { type: [reviewCommentSchema], default: [] },
     // Points given when it was completed — taken back exactly if reopened

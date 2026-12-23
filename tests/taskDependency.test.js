@@ -44,7 +44,8 @@ after(async () => {
   await mongod.stop();
 });
 
-const status = (id, token, s, extra = {}) => call("PATCH", `/api/tasks/${id}/status`, token, { status: s, ...extra });
+// fixed test dates are in the past now → always give the overdue reason
+const status = (id, token, s, extra = {}) => call("PATCH", `/api/tasks/${id}/status`, token, { status: s, overdueReason: "Late in test", ...extra });
 
 test("with Dependency on, Review waits for all subtasks (quick + full)", async () => {
   const t = (await call("POST", "/api/tasks", T.admin, {

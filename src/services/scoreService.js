@@ -1,6 +1,7 @@
 // Score, levels and badges ("game" layer on top of task completion).
 //   Points for a completed task = the score (1–10) the assigner gives when approving it.
 //   Levels come from the total points; achievement badges from the completed tasks.
+import mongoose from "mongoose";
 import Task from "../models/Task.js";
 import User from "../models/User.js";
 import { deadlineOf } from "./taskNotificationService.js";
@@ -93,6 +94,32 @@ export const scoreProfile = async (userId, pointsOverride) => {
     levels: LEVELS,
     earnedKeys: [...earned],
   };
+};
+
+/**
+ * Task score as a percentage, per person: every approved task is worth 10, so
+ * 5 scored tasks = 50 possible; scores 9+10+8+9+9 = 45 → 90%.
+ * Only completed tasks that got a review score count (own tasks earn no score).
+ * Returns Map userId → { scored, earned, possible, percent }.
+ */
+export const taskScorePercents = async (userIds = []) => {
+  const ids = userIds.map((id) => new mongoose.Types.ObjectId(String(id)));
+  const rows = ids.length
+    ? await Task.aggregate([
+        { $match: { assignedTo: { $in: ids }, status: "Completed", isTaskBank: { $ne: true }, reviewScore: { $ne: null } } },
+        { $group: { _id: "$assignedTo", scored: { $sum: 1 }, earned: { $sum: "$reviewScore" } } },
+      ])
+    : [];
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  const result = new Map();
+  for (const id of ids) {
+    const r = byId.get(String(id));
+    const scored = r?.scored || 0;
+    const earned = r?.earned || 0;
+    const possible = scored * REVIEW_SCORE_MAX;
+    result.set(String(id), { scored, earned, possible, percent: possible ? Math.round((earned / possible) * 1000) / 10 : null });
+  }
+  return result;
 };
 
 /** Compare two profiles → what the "you win" screen should announce. */

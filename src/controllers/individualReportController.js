@@ -115,34 +115,46 @@ const parseRange = (q) => {
   return parseDateRange(q.dateRange || "all_time") || { start: null, end: null };
 };
 
+// Who the requester may report on (and the filters picked): Super Admin → everyone / one organization,
+// Admin & MD / CEO → their organization, Manager → their department, Team Member → themselves.
+const peopleFilter = (req) => {
+  const q = req.query;
+  const isSuper = req.user.role === "SuperAdmin";
+  const orgId = isSuper ? (mongoose.isValidObjectId(q.adminId) ? q.adminId : null) : req.adminId;
+
+  // ---- people in scope ----
+  const userFilter = { status: { $in: ["Active", "Inactive"] } };
+  if (orgId) Object.assign(userFilter, orgFilter(orgId));
+  else userFilter.role = { $ne: "SuperAdmin" };
+  // Managers report on their own department; Team Members only on themselves
+  if (req.user.role === "Manager" && req.user.department) userFilter.department = req.user.department;
+  if (req.user.role === "User") userFilter._id = req.user._id;
+
+  // a Manager stays in their own department whatever is picked
+  const ownDeptOnly = req.user.role === "Manager" && req.user.department;
+  if (q.department && q.department !== "All Departments" && !ownDeptOnly) userFilter.department = q.department;
+  if (q.role && q.role !== "All Roles") {
+    if (String(q.role).startsWith("custom:")) {
+      const id = q.role.slice(7);
+      if (mongoose.isValidObjectId(id)) userFilter.customRole = id;
+    } else if (["Admin", ...MEMBER_ROLES].includes(q.role)) {
+      userFilter.role = q.role; // a level: everyone at it, whatever their title (roles are fixed)
+    }
+  }
+  if (q.userId) {
+    if (!mongoose.isValidObjectId(q.userId)) return { error: "Invalid user" };
+    userFilter._id = userFilter._id && String(userFilter._id) !== String(q.userId) ? null : q.userId;
+  }
+  return { orgId, userFilter };
+};
+
 // GET /api/reports/individual?userId=&department=&role=&dateRange=&from=&to=&adminId=
 export const getIndividualReport = async (req, res) => {
   try {
     const q = req.query;
-    const isSuper = req.user.role === "SuperAdmin";
-    const orgId = isSuper ? (mongoose.isValidObjectId(q.adminId) ? q.adminId : null) : req.adminId;
-
-    // ---- people in scope ----
-    const userFilter = { status: { $in: ["Active", "Inactive"] } };
-    if (orgId) Object.assign(userFilter, orgFilter(orgId));
-    else userFilter.role = { $ne: "SuperAdmin" };
-    // Managers report on their own department; Team Members only on themselves
-    if (req.user.role === "Manager" && req.user.department) userFilter.department = req.user.department;
-    if (req.user.role === "User") userFilter._id = req.user._id;
-
-    if (q.department && q.department !== "All Departments") userFilter.department = q.department;
-    if (q.role && q.role !== "All Roles") {
-      if (String(q.role).startsWith("custom:")) {
-        const id = q.role.slice(7);
-        if (mongoose.isValidObjectId(id)) userFilter.customRole = id;
-      } else if (["Admin", ...MEMBER_ROLES].includes(q.role)) {
-        userFilter.role = q.role; // a level: everyone at it, whatever their title (roles are fixed)
-      }
-    }
-    if (q.userId) {
-      if (!mongoose.isValidObjectId(q.userId)) return res.status(400).json({ success: false, message: "Invalid user" });
-      userFilter._id = userFilter._id && String(userFilter._id) !== String(q.userId) ? null : q.userId;
-    }
+    const scope = peopleFilter(req);
+    if (scope.error) return res.status(400).json({ success: false, message: scope.error });
+    const { orgId, userFilter } = scope;
 
     const people = await User.find(userFilter)
       .select("name email department role status points customRole admin_id")
@@ -298,5 +310,96 @@ export const getIndividualReport = async (req, res) => {
   } catch (err) {
     console.error("Individual report error:", err);
     res.status(500).json({ success: false, message: "Failed to build the individual report" });
+  }
+};
+
+/* =========================================================
+   GET /api/reports/task-export?userId=&department=&role=&from=&to=&dateRange=&adminId=
+   Every task of the people in scope with ALL its details — for the Excel / PDF download:
+   name, description, dates, duration, status workflow, subtasks, checklist, SOP steps,
+   files, comments, overdue reason, score. Same visibility as the individual report.
+========================================================= */
+const fmtDay = (d) => (d ? new Date(d).toISOString() : null);
+
+export const getTaskExport = async (req, res) => {
+  try {
+    const scope = peopleFilter(req);
+    if (scope.error) return res.status(400).json({ success: false, message: scope.error });
+    const { orgId, userFilter } = scope;
+
+    const people = await User.find(userFilter).select("name email department role").sort({ name: 1 }).lean();
+    const byId = new Map(people.map((p) => [String(p._id), p]));
+    const { start, end } = parseRange(req.query);
+    const match = { isTaskBank: { $ne: true }, assignedTo: { $in: people.map((p) => p._id) } };
+    if (orgId) match.admin_id = new mongoose.Types.ObjectId(String(orgId));
+    if (start || end) {
+      match.createdAt = {};
+      if (start) match.createdAt.$gte = start;
+      if (end) match.createdAt.$lte = end;
+    }
+
+    const raw = await Task.find(match)
+      .populate("assignedBy", "name")
+      .populate("subtasks.assignedTo", "name")
+      .sort({ createdAt: -1 })
+      .limit(3000)
+      .lean();
+    const now = new Date();
+
+    const tasks = raw.map((t) => {
+      const d = taskDetail(t, now);
+      const person = byId.get(String(t.assignedTo)) || {};
+      return {
+        ...d,
+        assigneeName: person.name || "",
+        assigneeDepartment: person.department || "",
+        createdByName: t.createdByName || d.assignedByName,
+        createdAt: t.createdAt,
+        startDate: fmtDay(d.plannedStart || t.startDate),
+        endDate: fmtDay(d.deadline || t.dueDate),
+        overdueReason: t.overdueReason?.text ? { text: t.overdueReason.text, byName: t.overdueReason.byName || "", at: t.overdueReason.at } : null,
+        recurring: t.recurring ? t.recurrenceInterval || "Yes" : "",
+        subtaskList: (t.subtasks || []).map((x) => ({
+          no: x.no,
+          title: x.title,
+          assignee: x.assignedTo?.name || "",
+          dueDate: x.dueDate,
+          completed: !!x.completed,
+          completedAt: x.completedAt,
+          files: (x.attachments || []).map((a) => a.name),
+        })),
+        checklistItems: (t.checklist || []).map((c) => ({ text: c.desc, type: c.type, done: !!c.done, value: c.value || "", doneBy: c.doneBy || "", doneAt: c.doneAt })),
+        sopSteps: (t.spocSteps || []).map((x, i) => ({
+          step: i + 1,
+          title: x.title,
+          owner: x.userName || "",
+          status: x.status,
+          completedAt: x.completedAt,
+          completedBy: x.completedByName || "",
+          note: x.note || "",
+        })),
+        files: [
+          ...(t.attachments || []).map((a) => ({ name: a.name, size: a.size || 0, from: "Task", at: a.uploadedAt })),
+          ...(t.reviewComments || []).flatMap((c) => (c.attachments || []).map((a) => ({ name: a.name, size: a.size || 0, from: `Comment by ${c.byName || ""}`.trim(), at: a.uploadedAt || c.at }))),
+        ],
+        comments: (t.reviewComments || [])
+          .filter((c) => c.text || c.score)
+          .map((c) => ({ decision: c.decision, text: c.text || "", byName: c.byName || "", score: c.score ?? null, at: c.at })),
+        customFields: (t.customFields || []).filter((f) => f.value !== null && f.value !== "").map((f) => ({ label: f.label, value: Array.isArray(f.value) ? f.value.join(", ") : String(f.value) })),
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        generatedAt: now,
+        range: { start, end },
+        people: people.map((p) => ({ userId: p._id, name: p.name, department: p.department || "", role: p.role })),
+        tasks,
+      },
+    });
+  } catch (err) {
+    console.error("Task export error:", err);
+    res.status(500).json({ success: false, message: "Failed to build the task report" });
   }
 };

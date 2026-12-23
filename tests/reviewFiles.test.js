@@ -52,6 +52,7 @@ const sendForReview = async (id, token, note, files = [], status = "Review") => 
   const form = new FormData();
   form.append("status", status);
   form.append("note", note);
+  form.append("overdueReason", "Late in test"); // fixed test dates are in the past now
   files.forEach(([name, text, type]) => form.append("files", new Blob([text], { type }), name));
   const r = await fetch(`${base}/api/tasks/${id}/status`, { method: "PATCH", headers: { Authorization: `Bearer ${token}` }, body: form });
   return { status: r.status, data: await r.json() };

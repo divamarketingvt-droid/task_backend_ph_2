@@ -140,6 +140,9 @@ const showStats = async (chatId, me) => {
     "",
     `⭐ Points: <b>${mine.points ?? me.points ?? 0}</b>${mine.level ? ` · ${esc(mine.level.icon || "")} ${esc(mine.level.name || "")}` : ""}`,
     `🏁 Tasks completed: ${mine.completed ?? 0}`,
+    mine.taskScore?.possible
+      ? `🎯 Task score: <b>${mine.taskScore.percent}%</b> (${mine.taskScore.earned} / ${mine.taskScore.possible})`
+      : "🎯 Task score: no scored tasks yet",
     "",
     "<b>Tasks you can see</b>",
     `⚪ To Do: ${s.todo}`,

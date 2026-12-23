@@ -10,7 +10,7 @@ import { ASSIGNABLE_ROLES } from "../config/permissions.js";
    PUT    /api/feedback/topics/:id             same fields + active
    DELETE /api/feedback/topics/:id             (remarks already given keep their text)
    GET    /api/feedback/remarks?user=&kind=    newest first + per-person totals
-   POST   /api/feedback/remarks                { user, topic, note } → points added to / taken off the score
+   POST   /api/feedback/remarks                { user, topic, points?, note } → points (Admin's number, else the topic's) added to / taken off the score
    DELETE /api/feedback/remarks/:id            undoes the points exactly
    GET    /api/feedback/people                 members who can receive remarks
 ========================================================= */
@@ -157,7 +157,14 @@ export const createRemark = async (req, res) => {
   if (!topic) return fail(res, 404, "Topic not found");
   if (!topic.active) return fail(res, 400, "This topic is switched off");
 
-  const signed = topic.kind === "negative" ? -topic.points : topic.points;
+  // the Admin sets the points for this remark (the topic's points are only the suggestion)
+  let amount = topic.points;
+  if (req.body.points !== undefined && req.body.points !== null && req.body.points !== "") {
+    const n = Math.abs(Math.round(Number(req.body.points)));
+    if (!Number.isFinite(n) || n > 100) return fail(res, 400, "Points can be 0–100");
+    amount = n;
+  }
+  const signed = topic.kind === "negative" ? -amount : amount;
   // the score never goes below 0 — remember what really changed so a delete undoes exactly that
   const before = person.points || 0;
   const after = Math.max(0, before + signed);

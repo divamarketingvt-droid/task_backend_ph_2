@@ -23,7 +23,7 @@ import { hasPermission } from "../middleware/permissionMiddleware.js";
 import { readCSV, isValidISODate, parseFlexibleDate, parseFlexibleTime } from "../utils/csv.js";
 import { emitToUser } from "../socket/realtime.js";
 import { MAX_UPLOAD_SIZE, MAX_UPLOAD_MB, pushUploadsToCloud, sendStoredFile, removeStoredFile } from "../services/fileStorage.js";
-import { parseReviewScore, scoreProfile, celebrationFor, levelFor, LEVELS } from "../services/scoreService.js";
+import { parseReviewScore, scoreProfile, celebrationFor, levelFor, LEVELS, taskScorePercents } from "../services/scoreService.js";
 import {
   notifyTaskAssigned,
   notifyTaskReassigned,
@@ -643,6 +643,7 @@ const shapeTask = (task) => {
     statusHistory: t.statusHistory,
     reworkCount: t.reworkCount || 0,
     reviewScore: t.reviewScore ?? null,
+    overdueReason: t.overdueReason?.text ? { text: t.overdueReason.text, byName: t.overdueReason.byName || "", at: t.overdueReason.at } : null,
     reviewComments: (t.reviewComments || []).map((c) => ({
       _id: c._id,
       decision: c.decision,
@@ -1910,10 +1911,29 @@ export const updateTaskStatus = async (req, res) => {
       return res.status(409).json({ success: false, code: "SUBTASKS_PENDING", message: blocked });
     }
 
+    // Finished late → the reason is required (once): when sending for Review, or when completing
+    // straight away. Approving a task that is already in Review doesn't ask again.
+    const overdueReason = String(req.body.overdueReason || "").trim().slice(0, 1000);
+    const finishing = status === "Review" || (status === "Completed" && from !== "Review");
+    const deadlinePassed = finishing && deadlineOf(task) && deadlineOf(task) < new Date();
+    if (deadlinePassed && !task.overdueReason?.text) {
+      if (overdueReason.length < 3) {
+        return res.status(400).json({
+          success: false,
+          code: "OVERDUE_REASON_REQUIRED",
+          message: "This task is past its end date. Write why it is late before finishing it.",
+        });
+      }
+    }
+
     // The assigner sending the work back from Review = rework
     const isRework = from === "Review" && ["To Do", "In Progress"].includes(status) && isAssigner && !selfAssigned;
 
     const actor = await getActor(req);
+
+    if (deadlinePassed && overdueReason && !task.overdueReason?.text) {
+      task.overdueReason = { text: overdueReason, by: req.user.id, byName: actor.name, at: new Date() };
+    }
 
     task.status = status;
     task.statusHistory.push({
@@ -2377,29 +2397,57 @@ export const deleteSubtask = async (req, res) => {
 
 /* ==================== GET /api/tasks/scoreboard  ==================== */
 // My points, level and badges + the organization's leaderboard (top 10)
+// Whose score this person may see:
+//   Super Admin → everyone · Admin → their organization · Manager → their own department
+//   everyone else → only themselves.
+const scoreboardScope = (req) => {
+  const u = req.user;
+  if (u.role === "SuperAdmin") return { scope: "all", filter: { status: "Active", role: { $ne: "SuperAdmin" } } };
+  const orgId = u.role === "Admin" ? u._id : req.adminId || u.admin_id || u.createdBy;
+  const inOrg = { status: "Active", role: { $ne: "SuperAdmin" }, $or: [{ _id: orgId }, { admin_id: orgId }] };
+  if (u.role === "Admin") return { scope: "organization", filter: inOrg };
+  if (u.role === "Manager" && u.department && orgId) {
+    return { scope: "department", department: u.department, filter: { ...inOrg, department: u.department } };
+  }
+  return { scope: "self", filter: { _id: u._id } };
+};
+
 export const getScoreboard = async (req, res) => {
   try {
     const me = await scoreProfile(req.user._id);
+    const { scope, department, filter } = scoreboardScope(req);
 
-    const filter = { status: "Active", role: { $ne: "SuperAdmin" } };
-    if (req.user.role !== "SuperAdmin") {
-      const orgId = req.user.role === "Admin" ? req.user._id : req.adminId;
-      filter.$or = [{ _id: orgId }, { admin_id: orgId }];
+    const people = await User.find(filter).select("name department role points").lean();
+    if (!people.some((p) => String(p._id) === String(req.user._id)) && scope !== "all") {
+      people.push({ _id: req.user._id, name: req.user.name, department: req.user.department, role: req.user.role, points: me.points });
     }
-    const top = await User.find(filter).select("name department points").sort({ points: -1, name: 1 }).limit(10).lean();
-    const leaderboard = top.map((u, i) => {
+    const percents = await taskScorePercents([...people.map((p) => p._id), req.user._id]);
+    me.taskScore = percents.get(String(req.user._id));
+
+    // ranked by score percentage; people without any scored task go last
+    const rows = people
+      .map((u) => ({ u, ts: percents.get(String(u._id)) }))
+      .sort(
+        (a, b) =>
+          (b.ts.percent ?? -1) - (a.ts.percent ?? -1) ||
+          b.ts.earned - a.ts.earned ||
+          String(a.u.name).localeCompare(String(b.u.name))
+      );
+    const leaderboard = rows.map(({ u, ts }, i) => {
       const level = levelFor(u.points || 0);
       return {
         rank: i + 1,
         userId: String(u._id),
         name: u.name,
         department: u.department || "",
+        role: u.role,
         points: u.points || 0,
         level: { name: level.name, icon: level.icon },
+        taskScore: ts,
       };
     });
 
-    res.json({ success: true, data: { me, leaderboard, levels: LEVELS } });
+    res.json({ success: true, data: { me, leaderboard, levels: LEVELS, scope, department: department || null } });
   } catch (error) {
     sendError(res, error);
   }
