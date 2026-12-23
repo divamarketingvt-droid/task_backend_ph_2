@@ -65,8 +65,8 @@ const allowedOrigins = [
       PRODUCTION_FRONTEND_URL, // https://blizz-board-frontend.vercel.app
       HOSTINGER_FRONTEND_URL, // https://tempered-mediumaquamarine-swan-77.hostingersite.com
       ...String(process.env.CORS_ORIGINS || "").split(","),
-      "http://localhost:3000",
-      "http://localhost:5173",
+      // "http://localhost:3000",
+      // "http://localhost:5173",
     ]
       .map((o) => String(o || "").trim().replace(/\/+$/, ""))
       .filter(Boolean)
