@@ -15,8 +15,10 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { v2 as cloudinary } from "cloudinary";
 
-export const MAX_UPLOAD_MB = 8;
-export const MAX_UPLOAD_SIZE = MAX_UPLOAD_MB * 1024 * 1024; // 8 MB per file
+// 10 MB per file: the most Cloudinary's free plan accepts for a file.
+// (On a paid Cloudinary plan raise it here AND in the frontend: src/config/uploads.js)
+export const MAX_UPLOAD_MB = 10;
+export const MAX_UPLOAD_SIZE = MAX_UPLOAD_MB * 1024 * 1024;
 
 const RESOURCE = { resource_type: "raw", type: "authenticated" };
 let configured = false;
@@ -58,6 +60,7 @@ export const pushFileToCloud = async (localPath, folder, filename = path.basenam
     overwrite: false,
     use_filename: false,
     unique_filename: false,
+    timeout: 120000, // a slow upload of a large file is not cut off early
   });
   await fs.promises.unlink(localPath).catch(() => {});
 };
@@ -72,20 +75,49 @@ export const pushUploadsToCloud = (folder) => async (req, res, next) => {
   const files = [...(req.files || []), ...(req.file ? [req.file] : [])].filter((f) => f.path);
   if (!files.length || !cloudEnabled()) return next();
 
-  const results = await Promise.allSettled(files.map((f) => pushFileToCloud(f.path, folder, f.filename)));
-  const failed = results.find((r) => r.status === "rejected");
-  if (!failed) return next();
-
-  console.error("Cloudinary upload failed:", failed.reason?.message || failed.reason);
-  await Promise.all(
-    files.map(async (f, i) => {
-      await fs.promises.unlink(f.path).catch(() => {});
-      if (results[i].status === "fulfilled") {
-        await cloudinary.uploader.destroy(publicIdOf(folder, f.filename), RESOURCE).catch(() => {});
+  // one file at a time (several large files at once can time out), each tried twice
+  const done = [];
+  for (const f of files) {
+    let error = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await pushFileToCloud(f.path, folder, f.filename);
+        error = null;
+        break;
+      } catch (err) {
+        error = err;
+        // "already exists" after a retry = the first attempt did store it
+        if (/already exists/i.test(err?.message || "")) {
+          error = null;
+          await fs.promises.unlink(f.path).catch(() => {});
+          break;
+        }
       }
-    })
-  );
-  return res.status(502).json({ success: false, message: "The file could not be uploaded to storage. Please try again." });
+    }
+    if (!error) {
+      done.push(f);
+      continue;
+    }
+
+    const reason = error?.message || error?.error?.message || String(error);
+    console.error(`Cloudinary upload failed for "${f.originalname}" (${f.size} bytes):`, reason);
+    // nothing is left behind: the temp files and the files already stored for this request go
+    await Promise.all(
+      files.map(async (x) => {
+        await fs.promises.unlink(x.path).catch(() => {});
+        if (done.includes(x)) await cloudinary.uploader.destroy(publicIdOf(folder, x.filename), RESOURCE).catch(() => {});
+      })
+    );
+    const tooLarge = /too large|file size/i.test(reason);
+    return res.status(tooLarge ? 413 : 502).json({
+      success: false,
+      code: tooLarge ? "file_too_large" : "storage_upload_failed",
+      message: tooLarge
+        ? `"${f.originalname}" is larger than the file storage allows.`
+        : `"${f.originalname}" could not be uploaded to storage. Please try again.`,
+    });
+  }
+  return next();
 };
 
 /**

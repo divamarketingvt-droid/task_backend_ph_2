@@ -35,7 +35,7 @@ export const MEETING_FILES_DIR = path.resolve(
 );
 fs.mkdirSync(MEETING_FILES_DIR, { recursive: true });
 
-export const MAX_MEETING_FILE_SIZE = MAX_UPLOAD_SIZE; // 8 MB (Cloudinary)
+export const MAX_MEETING_FILE_SIZE = MAX_UPLOAD_SIZE; // 10 MB (Cloudinary)
 export const MEETING_FILES_FOLDER = "meeting-files"; // Cloudinary folder
 const removeMeetingFile = (filename) => removeStoredFile(MEETING_FILES_DIR, MEETING_FILES_FOLDER, filename);
 const meetingFileToCloud = pushUploadsToCloud(MEETING_FILES_FOLDER);

@@ -308,9 +308,10 @@ describe("Tasks — create with attachments, edit, delete, permissions", () => {
     let r = await call("PATCH", `/api/tasks/${ID.task}/status`, { token: T.alice, json: { status: "Completed" } });
     assert.equal(r.status, 403);
     assert.equal(r.data.code, "ASSIGNER_ONLY");
-    // assigner can't skip Review
+    // an Admin may skip Review (completes directly) — but still has to give a score
     r = await call("PATCH", `/api/tasks/${ID.task}/status`, { token: assignerToken, json: { status: "Completed" } });
-    assert.equal(r.status, 409);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.code, "SCORE_REQUIRED");
 
     // assignee → Review; assigner sends it back for rework with a reason
     assert.equal((await call("PATCH", `/api/tasks/${ID.task}/status`, { token: T.alice, json: { status: "Review" } })).status, 200);

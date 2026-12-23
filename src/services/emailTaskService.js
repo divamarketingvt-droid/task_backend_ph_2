@@ -8,7 +8,7 @@
 //                Due: 15 Nov 2026 5:00 PM        (also "today", "tomorrow", "in 3 days")
 //                Priority: High
 //                Department: Development
-//   Files    → task attachments (same types as the app, 8 MB each, at most 10)
+//   Files    → task attachments (same types as the app, 10 MB each, at most 10)
 // No one besides the sender (and the inbox) → the task is assigned to the sender.
 //
 // Safety:

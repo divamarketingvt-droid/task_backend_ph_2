@@ -64,7 +64,7 @@ export const ALLOWED_ATTACHMENT_EXTENSIONS = [
   "jpg", "jpeg", "png", "gif", "webp", "pdf", "doc", "docx",
   "xls", "xlsx", "ppt", "pptx", "txt", "csv", "zip",
 ];
-export const MAX_ATTACHMENT_SIZE = MAX_UPLOAD_SIZE; // 8 MB — files are stored on Cloudinary
+export const MAX_ATTACHMENT_SIZE = MAX_UPLOAD_SIZE; // 10 MB (MAX_UPLOAD_MB) — files are stored on Cloudinary
 export const TASK_FILES_FOLDER = "tasks"; // Cloudinary folder (task + TaskHub files share it)
 export const MAX_ATTACHMENTS_PER_REQUEST = 10;
 

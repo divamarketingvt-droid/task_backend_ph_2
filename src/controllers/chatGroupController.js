@@ -15,7 +15,7 @@ export const CHAT_UPLOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.me
 fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true });
 
 export const CHAT_ALLOWED_EXT = ["jpg", "jpeg", "png", "gif", "webp", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "zip", "mp3", "mp4"];
-export const CHAT_MAX_FILE = MAX_UPLOAD_SIZE; // 8 MB per file (Cloudinary); message text is not limited
+export const CHAT_MAX_FILE = MAX_UPLOAD_SIZE; // 10 MB per file (Cloudinary); message text is not limited
 export const CHAT_FILES_FOLDER = "chat"; // Cloudinary folder
 const MAX_FILES = 5;
 const MAX_GROUP_MEMBERS = 200;

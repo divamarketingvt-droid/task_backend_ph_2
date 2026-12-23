@@ -36,6 +36,7 @@ import { authorize } from "./middleware/role.js";
 
 import { authenticate } from "./middleware/auth.js";
 import { attachScope } from "./middleware/scopeMiddleware.js";
+import { userApiLimit, publicLinkLimit } from "./middleware/apiRateLimit.js";
 import { leadershipReadOnly } from "./middleware/leadershipReadOnly.js";
 import { attachOrgUsers } from "./middleware/orgScope.js";
 import { attachPermissions, permissionByMethod, requirePermission } from "./middleware/permissionMiddleware.js";
@@ -159,7 +160,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 // Public: task page opened from the assignment email (signed link, no login)
-app.use("/api/task-email", taskEmailRoutes);
+app.use("/api/task-email", publicLinkLimit, taskEmailRoutes);
 
 // Integration REST API for Zoho CRM — its own API-token auth (NOT the login JWT),
 // rate limited, org-isolated. See ZOHO_API_DOCUMENTATION.md
@@ -170,7 +171,7 @@ app.get("/oauth2callback", oauthCallback);
 
 // ==================== PROTECTED ROUTES ====================
 // Every protected request: authenticate → data scope → effective permissions
-const protect = [authenticate, attachScope, attachPermissions, leadershipReadOnly, trackActivity];
+const protect = [authenticate, userApiLimit, attachScope, attachPermissions, leadershipReadOnly, trackActivity];
 
 // Integration API tokens (Zoho CRM): Admin / SuperAdmin create, list, revoke, regenerate
 app.use("/api/integrations/tokens", ...protect, integrationTokenRoutes);
