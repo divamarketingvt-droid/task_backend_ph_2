@@ -190,6 +190,89 @@ describe("Zoho task endpoints", () => {
     assert.ok([200, 403].includes(st.status), JSON.stringify(st.data)); // same rules as the app
   });
 
+  test("assignedBy: the named person is shown, not the Admin who owns the key", async () => {
+    const Task = mongoose.model("Task");
+    const mk = (json, token = K.a) => call("POST", "/api/zoho/tasks", { token, json: { name: "By someone", assignedUser: "worker.a@z.io", ...json } });
+
+    for (const who of [String(U.mgrA._id), "MGR.A@z.io"]) {
+      const r = await mk({ assignedBy: who });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      assert.equal(r.data.data.assignedByName, "Manager A");
+      assert.equal(r.data.data.createdByName, "Manager A");
+      assert.equal(r.data.data.assignedUser, "Worker A");
+      K.byMgr = String(r.data.data.id);
+    }
+    const multi = await mk({ assignedUser: undefined, assignedUsers: ["worker.a@z.io", "mgr.a@z.io"], assignedBy: String(U.mgrA._id) });
+    assert.equal(multi.status, 201, JSON.stringify(multi.data));
+    assert.ok(multi.data.data.every((t) => t.assignedByName === "Manager A"));
+
+    // left out → the Admin, as before
+    const plain = await mk({});
+    assert.equal(plain.data.data.assignedByName, "Admin A");
+    const plainId = plain.data.data.id;
+
+    // reassigning without assignedBy keeps the person; assignedBy alone corrects an old task
+    const re = await call("PUT", `/api/zoho/tasks/${K.byMgr}`, { token: K.a, json: { assignedUser: "mgr.a@z.io" } });
+    assert.equal(re.status, 200, JSON.stringify(re.data));
+    assert.equal(re.data.data.assignedByName, "Manager A");
+    const fix = await call("PUT", `/api/zoho/tasks/${plainId}`, { token: K.a, json: { assignedBy: String(U.userA._id) } });
+    assert.equal(fix.status, 200, JSON.stringify(fix.data));
+    assert.equal(fix.data.data.assignedByName, "Worker A");
+    assert.equal(fix.data.data.assignedUser, "Worker A");
+
+    // unknown, other organization, SuperAdmin, inactive, wrong type → 400 and nothing is created
+    const before = await Task.countDocuments();
+    const gone = await User.create({ name: "Left", email: "left@z.io", password: "Pass@123", role: "User", status: "Inactive", admin_id: U.adminA._id });
+    for (const who of ["nobody@z.io", String(U.userB._id), "worker.b@z.io", String(U.super._id), String(gone._id), 5, " "]) {
+      assert.equal((await mk({ assignedBy: who })).status, 400, String(who));
+    }
+    assert.equal(await Task.countDocuments(), before);
+
+    // the normal app ignores the field: nobody can create a task in another person's name
+    const app = await call("POST", "/api/tasks", { token: J.adminA, json: { name: "App", assignedUser: String(U.userA._id), assignedBy: String(U.mgrA._id) } });
+    assert.equal(app.status, 201, JSON.stringify(app.data));
+    assert.equal(app.data.data.assignedByName, "Admin A");
+  });
+
+  test("the Zoho tab's \"Task assigned by: …\" line sets the assigner (Admin-level requests only)", async () => {
+    const mk = (token, description, url = "/api/tasks") =>
+      call("POST", url, { token, json: { name: "From the tab", description, assignedUser: String(U.userA._id) } });
+    const by = async (...a) => {
+      const r = await mk(...a);
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      return r.data.data.assignedByName;
+    };
+    assert.equal(await by(J.super, "Task assigned by: Manager A"), "Manager A");
+    assert.equal(await by(J.super, "Call them\r\ntask assigned by:  manager a \r\nThanks"), "Manager A");
+    assert.equal(await by(K.a, "Task assigned by: Manager A", "/api/zoho/tasks"), "Manager A");
+    // unknown name, a person of another organization, or no line → the signed-in account, as before
+    assert.equal(await by(J.super, "Task assigned by: Nobody"), "Root");
+    assert.equal(await by(J.super, "Task assigned by: Worker B"), "Root");
+    assert.equal(await by(J.super, "The task assigned by: Manager A was late"), "Root");
+    // a Manager cannot create a task in someone else's name
+    const m = await mk(J.mgrA, "Task assigned by: Admin A");
+    if (m.status === 201) assert.equal(m.data.data.assignedByName, "Manager A");
+    else assert.equal(m.status, 403);
+  });
+
+  test("fixZohoAssignedBy corrects old tasks: preview changes nothing, apply does", async () => {
+    const { fixZohoAssignedBy } = await import("../src/scripts/fixZohoAssignedBy.js");
+    const Task = mongoose.model("Task");
+    const base = { assignedTo: U.userA._id, admin_id: U.adminA._id };
+    const wrong = await Task.create({ ...base, name: "Old", description: "Task assigned by: Manager A", assignedBy: U.super._id, createdBy: U.super._id, createdByName: "Root" });
+    const right = await Task.create({ ...base, name: "Own", description: "Task assigned by: Manager A", assignedBy: U.userA._id });
+
+    const preview = await fixZohoAssignedBy({ apply: false });
+    assert.ok(preview.fixed.some((f) => f.id === String(wrong._id)));
+    assert.equal(String((await Task.findById(wrong._id)).assignedBy), String(U.super._id));
+
+    await fixZohoAssignedBy({ apply: true });
+    const now = await Task.findById(wrong._id).lean();
+    assert.equal(String(now.assignedBy), String(U.mgrA._id));
+    assert.equal(now.createdByName, "Manager A");
+    assert.equal(String((await Task.findById(right._id)).assignedBy), String(U.userA._id), "a real person's task is left alone");
+  });
+
   test("search text is treated literally (no regex injection)", async () => {
     const r = await call("GET", `/api/zoho/tasks?search=${encodeURIComponent("(a+)+$")}`, { token: K.a });
     assert.equal(r.status, 200);

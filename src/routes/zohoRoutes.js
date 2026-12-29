@@ -23,6 +23,7 @@ import {
   createTask,
   updateTask,
   updateTaskStatus,
+  resolveImportAssigner,
 } from "../controllers/taskController.js";
 import { getAllUsers } from "../controllers/userController.js";
 import { listDepartments } from "./departmentRoutes.js";
@@ -71,6 +72,7 @@ const TASK_FIELDS = {
   assignedUser: (v) => v === null || isStr(v, 254, 1) || "assignedUser must be a user id or email",
   assignedUsers: (v) =>
     (Array.isArray(v) && v.length <= 50 && v.every((x) => isStr(x, 254, 1))) || "assignedUsers must be an array (max 50) of user ids or emails",
+  assignedBy: (v) => isStr(v, 254, 1) || "assignedBy must be a user id or email",
   department: (v) => isStr(v, 100) || "department must be text, at most 100 characters",
   departments: (v) =>
     (Array.isArray(v) && v.length <= 20 && v.every((x) => isStr(x, 100, 1))) || "departments must be an array (max 20) of department names",
@@ -121,6 +123,22 @@ const validateStatus = (req, res, next) => {
   if (req.body.status === undefined) errors.unshift("status is required");
   if (errors.length) return bad(res, errors[0], errors);
   next();
+};
+
+// "assignedBy" (user id or email) → the person who gives the task, shown as "Assigned by".
+// The key acts as the org's Admin, so without it the Admin is shown. Members of this org only.
+const attachAssigner = async (req, res, next) => {
+  const { assignedBy, ...body } = req.body;
+  if (assignedBy === undefined) return next();
+  try {
+    req.taskAssigner = await resolveImportAssigner(assignedBy, req.adminId);
+    if (!req.taskAssigner) return bad(res, "assignedBy must be a user id or email");
+    req.body = body;
+    next();
+  } catch (err) {
+    if (err.name === "AssignError" || err.status) return bad(res, err.message);
+    next(err);
+  }
 };
 
 // GET /tasks query: checked, search made literal (no regex injection), paging added
@@ -190,8 +208,8 @@ const tasksRead = [requireTokenScope("tasks:read"), requirePermission("tasks", "
 
 router.get("/tasks", ...tasksRead, validateTaskQuery, paginate, getTasks);
 router.get("/tasks/:id", ...tasksRead, validId, getTaskById);
-router.post("/tasks", requireTokenScope("tasks:write"), requirePermission("tasks", "create"), requireJson, validateCreate, createTask);
-router.put("/tasks/:id", requireTokenScope("tasks:write"), requirePermission("tasks", "edit"), validId, requireJson, validateUpdate, updateTask);
+router.post("/tasks", requireTokenScope("tasks:write"), requirePermission("tasks", "create"), requireJson, validateCreate, attachAssigner, createTask);
+router.put("/tasks/:id", requireTokenScope("tasks:write"), requirePermission("tasks", "edit"), validId, requireJson, validateUpdate, attachAssigner, updateTask);
 router.patch("/tasks/:id/status", requireTokenScope("tasks:write"), requirePermission("tasks", "view"), validId, requireJson, validateStatus, updateTaskStatus);
 
 router.get("/users", requireTokenScope("users:read"), requirePermission("users", "view"), slimUsers, getAllUsers);

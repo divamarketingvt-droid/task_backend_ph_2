@@ -952,6 +952,12 @@ export const createTask = async (req, res) => {
 
     // ⭐ Reference ID comes from the department's code: FF1, FF2… (one ID for every copy of the task)
     const taskOrgId = req.user.role === "SuperAdmin" ? userOrgId(users[0]) : req.adminId;
+    // Who gives the work: the signed-in person, or the one Zoho named: "assignedBy" (API key) or the
+    // "Task assigned by: …" line. Only Admin-level requests may name someone else.
+    const assigner =
+      req.taskAssigner ||
+      (isOrgAdmin(req) && (await assignerFromDescription(description, taskOrgId))) ||
+      { _id: req.user._id, name: actor.name };
     // every task gets a unique ID: primary department code (FF1…) or TSK-1… without one;
     // a Rework task's ID comes from the original's instead (TECH14-1 / TECH14-DEV1), per person
     const isReworkId = taskType === "rework" && Boolean(reworkOf?.referenceId);
@@ -979,7 +985,7 @@ export const createTask = async (req, res) => {
       departments: deptInfo.departments,
       departmentIds: deptInfo.departmentIds,
       reworkOf,
-      assignedBy: req.user._id,
+      assignedBy: assigner._id,
       assignedAt: new Date(),
       isTaskBank: false,
       description: description || "",
@@ -1014,8 +1020,8 @@ export const createTask = async (req, res) => {
             .map((s) => ({
               title: s.title || s,
               dueDate: s.dueDate || null,
-              assignedBy: req.user._id,
-              assignedByName: actor.name,
+              assignedBy: assigner._id,
+              assignedByName: assigner.name,
               assignedAt: new Date(),
             }))
             .filter((s) => s.title)
@@ -1052,11 +1058,11 @@ export const createTask = async (req, res) => {
         admin_id: taskAdminId,
         taskGroupId: null,
         statusHistory: [
-          { from: null, to: initialStatus, changedBy: req.user._id, changedByName: actor.name },
+          { from: null, to: initialStatus, changedBy: assigner._id, changedByName: assigner.name },
         ],
       });
 
-      announce([task], req.user._id);
+      announce([task], assigner._id);
       announceFirstSpoc(task);
       const meetingResult = await addMeeting([task]);
       const populated = await populateTask(Task.findById(task._id));
@@ -1083,13 +1089,13 @@ export const createTask = async (req, res) => {
           admin_id: taskAdminId,
           taskGroupId: groupId,
           statusHistory: [
-            { from: null, to: initialStatus, changedBy: req.user._id, changedByName: actor.name },
+            { from: null, to: initialStatus, changedBy: assigner._id, changedByName: assigner.name },
           ],
         });
       })
     );
 
-    announce(created, req.user._id);
+    announce(created, assigner._id);
     announceFirstSpoc(created[0]);
     const meetingResult = await addMeeting(created);
     const populated = await populateTask(Task.find({ _id: { $in: created.map((t) => t._id) } }));
@@ -1423,12 +1429,17 @@ export const updateTask = async (req, res) => {
     // Who had the task before this edit (for "task reassigned" emails)
     const previousAssignee = task.assignedTo ? String(task.assignedTo) : null;
 
+    // Who gives the work after this edit: the signed-in person. An API key is not a person, so
+    // there it is the one named in "assignedBy", else whoever assigned the task before.
+    const assignerId =
+      req.taskAssigner?._id || (req.authType === "integration" && task.assignedBy) || req.user._id;
+
     // previous → new: reassignment notice; nobody → someone: normal assignment email
     const announceChange = () => {
       const now = task.assignedTo ? String(task.assignedTo) : null;
       if (now === previousAssignee) return;
-      if (previousAssignee) notifyTaskReassigned(task._id, previousAssignee, req.user._id);
-      else announce([task], req.user._id);
+      if (previousAssignee) notifyTaskReassigned(task._id, previousAssignee, assignerId);
+      else announce([task], assignerId);
     };
 
     const body = normalizeBody(req);
@@ -1699,7 +1710,7 @@ export const updateTask = async (req, res) => {
         task.notifications = { assignedAt: null, reminder3hAt: null, reminder1hAt: null, overdueAlertAt: null };
       }
       task.assignedTo = users[0]._id;
-      task.assignedBy = req.user._id;
+      task.assignedBy = assignerId;
       task.assignedAt = new Date();
       task.taskGroupId = groupId;
       if (req.user.role === "SuperAdmin") task.admin_id = userOrgId(users[0]);
@@ -1728,7 +1739,7 @@ export const updateTask = async (req, res) => {
             reworkOf: task.reworkOf,
             description: task.description,
             assignedTo: u._id,
-            assignedBy: req.user._id,
+            assignedBy: assignerId,
             assignedAt: new Date(),
             admin_id: taskAdminId,
             isTaskBank: false,
@@ -1774,7 +1785,7 @@ export const updateTask = async (req, res) => {
         })
       );
 
-      announce(cloned, req.user._id);
+      announce(cloned, assignerId);
       const populated = await populateTask(
         Task.find({ _id: { $in: [task._id, ...cloned.map((t) => t._id)] } })
       );
@@ -1788,8 +1799,9 @@ export const updateTask = async (req, res) => {
     }
 
     // ⭐ SINGLE or NONE
+    if (req.taskAssigner) task.assignedBy = assignerId; // Zoho API: correct "Assigned by" on its own
     if (reassigning) {
-      task.assignedBy = req.user._id;
+      task.assignedBy = assignerId;
       task.assignedAt = new Date();
       task.taskGroupId = null; // single-user assignment detaches from any previous group
       if (inputMode.mode === "none") {
@@ -2609,17 +2621,19 @@ const to12h = (hhmm) => {
 };
 
 /**
- * "Assigned By" column of the import → a user of the SAME organization
- * (the org admin, managers or users), matched by email or exact name.
+ * "Assigned By" of the CSV import and of the Zoho API → a user of the SAME organization
+ * (the org admin, managers or users), matched by user id, email or exact name.
  */
-const resolveImportAssigner = async (input, orgId) => {
+export const resolveImportAssigner = async (input, orgId) => {
   const trimmed = String(input || "").trim();
   if (!trimmed || !orgId) return null;
   const scope = {
     role: { $ne: "SuperAdmin" },
     $or: [{ _id: orgId }, { admin_id: orgId }, { createdBy: orgId, admin_id: null }],
   };
-  let user = await User.findOne({ ...scope, email: trimmed.toLowerCase() }).select("name status").lean();
+  let user = /^[a-f0-9]{24}$/i.test(trimmed)
+    ? await User.findOne({ $and: [scope, { _id: trimmed }] }).select("name status").lean()
+    : await User.findOne({ ...scope, email: trimmed.toLowerCase() }).select("name status").lean();
   if (!user) {
     const byName = await User.find({
       ...scope,
@@ -2633,6 +2647,24 @@ const resolveImportAssigner = async (input, orgId) => {
   if (!user) throw new AssignError(`Assigned By "${trimmed}" was not found in your organization`);
   if (user.status === "Inactive") throw new AssignError(`Assigned By: ${user.name} is inactive`);
   return user;
+};
+
+// The Zoho CRM tab writes who gave the task as a line in the description
+const ASSIGNED_BY_LINE = /^[ \t]*task assigned by[ \t]*:[ \t]*(\S.*?)[ \t]*$/im;
+
+/**
+ * "Task assigned by: <name>" in a description → that person, when the name is exactly one
+ * active member of the organization; otherwise null (the caller keeps the signed-in person).
+ */
+export const assignerFromDescription = async (description, orgId) => {
+  const name = ASSIGNED_BY_LINE.exec(String(description || ""))?.[1];
+  if (!name) return null;
+  try {
+    return await resolveImportAssigner(name, orgId);
+  } catch (err) {
+    if (err instanceof AssignError) return null;
+    throw err;
+  }
 };
 
 const IMPORT_STATUS = {

@@ -145,6 +145,7 @@ Needs the `tasks:write` permission.
 | `description` | string, ≤ 5000 | |
 | `assignedUser` | string | A user's email or id, in this organization |
 | `assignedUsers` | string[], ≤ 50 | Several assignees. One task is created per person. |
+| `assignedBy` | string | **Who gives the task**: the BizBoard user id (recommended) or email of a person in this organization. Shown as "Assigned by". If left out, the organization's Admin is shown. An unknown or inactive person is refused with `400`. |
 | `department` / `departments` | string / string[] | Department name(s) of this organization |
 | `dueDate` | `YYYY-MM-DD` | |
 | `dueTime` | `HH:mm` | 24-hour clock |
@@ -160,6 +161,7 @@ Unknown fields are rejected with `400`, which catches typos in the Zoho mapping.
   "name": "Follow up: ACME Corp deal",
   "description": "Zoho Deal #4567 — send the revised quote",
   "assignedUser": "worker.a@company.com",
+  "assignedBy": "674f1a009b1d4a0012ab3300",
   "department": "Sales",
   "dueDate": "2026-12-05",
   "dueTime": "11:00",
@@ -175,13 +177,14 @@ Response `201`:
 
 With `assignedUsers`, the response is `{ "success": true, "message": "Task assigned to N users", "taskGroupId": "…", "data": [ …tasks… ] }`.
 
-The assignee gets the same notifications as for a task created in the app: in-app, push, email and Telegram, whichever they have turned on. The task shows the organization's Admin as **Assigned by**.
+The assignee gets the same notifications as for a task created in the app: in-app, push, email and Telegram, whichever they have turned on. The task shows the person sent in `assignedBy` as **Assigned by**, or the organization's Admin when it is left out.
 
 ### `PUT /api/zoho/tasks/:id`: update a task
 
 Needs the `tasks:write` permission.
 
 - Takes the same fields as create, all optional, except `status`. Send at least one field.
+- Send `assignedBy` on its own to correct who is shown as **Assigned by** on an existing task. If you change the assignee without it, the current **Assigned by** stays.
 - Send `"dueDate": ""` to clear the due date, and `"assignedUser": null` to unassign.
 
 ```json
@@ -320,6 +323,7 @@ payload = Map();
 payload.put("name", "Follow up: " + deal.get("Deal_Name"));
 payload.put("description", "Zoho Deal " + dealId + " — stage " + deal.get("Stage"));
 payload.put("assignedUser", deal.get("Owner").get("email"));   // must be a Blizz Board user's email
+payload.put("assignedBy", deal.get("Created_By").get("email"));   // who gives the task: Blizz Board email or user id
 payload.put("priority", "High");
 if (deal.get("Closing_Date") != null)
 {
