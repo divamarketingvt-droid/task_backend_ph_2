@@ -201,9 +201,22 @@ Needs the `tasks:write` permission.
 |---|---|---|
 | `status` | `To Do` \| `In Progress` \| `Review` \| `Completed` | **Required** |
 | `note` | string, ≤ 2000 | Optional comment |
+| `overdueReason` | string, 3–1000 | Why the task is late. Needed when a task past its end date moves to `Review` or `Completed`, unless a reason was already given. |
 | `score` | integer 1–10 | Review score, needed when marking a task that someone else did as `Completed` |
 
 The same rules apply as in the app. For example, a task must be in `Review` before it can be `Completed`.
+
+### `PUT /api/zoho/tasks/:id/overdue-reason`: give the overdue reason
+
+Needs the `tasks:write` permission. Saves the reason on its own, before the task is finished; the status change then doesn't ask again.
+
+```json
+{ "overdueReason": "Waiting for the client's documents" }
+```
+
+Response `200` with the task, whose `overdueReason` is `{ "text", "byName", "at" }`. Errors: `400` `OVERDUE_REASON_REQUIRED` (shorter than 3 characters), `409` `NOT_OVERDUE`, `409` `OVERDUE_REASON_EXISTS`.
+
+The app has the same endpoint for a normal login: `PUT /api/tasks/:id/overdue-reason`.
 
 ### `GET /api/zoho/users`: the organization's members
 

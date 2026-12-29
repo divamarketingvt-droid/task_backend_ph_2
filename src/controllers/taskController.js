@@ -1429,11 +1429,6 @@ export const updateTask = async (req, res) => {
     // Who had the task before this edit (for "task reassigned" emails)
     const previousAssignee = task.assignedTo ? String(task.assignedTo) : null;
 
-    // Who gives the work after this edit: the signed-in person. An API key is not a person, so
-    // there it is the one named in "assignedBy", else whoever assigned the task before.
-    const assignerId =
-      req.taskAssigner?._id || (req.authType === "integration" && task.assignedBy) || req.user._id;
-
     // previous → new: reassignment notice; nobody → someone: normal assignment email
     const announceChange = () => {
       const now = task.assignedTo ? String(task.assignedTo) : null;
@@ -1443,6 +1438,19 @@ export const updateTask = async (req, res) => {
     };
 
     const body = normalizeBody(req);
+
+    // Who gives the work after this edit: the signed-in person. Two cases are not a real person:
+    //   • an API key → the one named in "assignedBy", else whoever assigned the task before
+    //   • the Zoho CRM tab (Super Admin login) → the "Task assigned by: …" line, sent or already saved
+    const namedInZoho =
+      req.user.role === "SuperAdmin" &&
+      ((await assignerFromDescription(body.description, task.admin_id)) ||
+        (await assignerFromDescription(task.description, task.admin_id)));
+    const assignerId =
+      req.taskAssigner?._id ||
+      (req.authType === "integration" && task.assignedBy) ||
+      namedInZoho?._id ||
+      req.user._id;
 
     if (body.priority !== undefined && !TASK_PRIORITIES.includes(body.priority)) {
       await discardUploads(req);
@@ -2062,6 +2070,50 @@ export const updateTaskStatus = async (req, res) => {
       rework: isRework,
       data: shapeTask(populated),
     });
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+
+/* ==================== PUT /api/tasks/:id/overdue-reason ====================
+ * { overdueReason } — why a late task is late, saved before it is finished. Given once:
+ * moving the task to Review / Completed then doesn't ask again.
+ */
+export const setOverdueReason = async (req, res) => {
+  try {
+    const raw = req.body?.overdueReason;
+    const text = typeof raw === "string" ? raw.trim().slice(0, 1000) : "";
+    if (text.length < 3) {
+      return res.status(400).json({ success: false, code: "OVERDUE_REASON_REQUIRED", message: "Write why the task is late (at least 3 characters)." });
+    }
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid task ID" });
+    }
+    const filter = { _id: req.params.id, ...req.scope, isTaskBank: { $ne: true } };
+    const task = await Task.findOne(filter);
+    if (!task) return res.status(404).json({ success: false, message: "Task not found" });
+
+    const isAssignee = task.assignedTo && String(task.assignedTo) === String(req.user.id);
+    if (!isAssignee && !canModifyTask(req, task)) {
+      return res.status(403).json({ success: false, message: "Only the assigned person, the person who assigned this task, a Manager or an Admin can give the reason" });
+    }
+    const deadline = deadlineOf(task);
+    if (task.status === "Completed" || !deadline || deadline >= new Date()) {
+      return res.status(409).json({ success: false, code: "NOT_OVERDUE", message: "This task is not overdue." });
+    }
+
+    const actor = await getActor(req);
+    // only when there is none yet, so two people answering together can't overwrite each other
+    const saved = await Task.updateOne(
+      { ...filter, "overdueReason.text": { $in: [null, ""] } },
+      { $set: { overdueReason: { text, by: req.user._id, byName: actor.name, at: new Date() } } }
+    );
+    if (!saved.modifiedCount) {
+      return res.status(409).json({ success: false, code: "OVERDUE_REASON_EXISTS", message: "The overdue reason was already given." });
+    }
+
+    const populated = await populateTask(Task.findById(task._id));
+    res.json({ success: true, message: "Overdue reason saved", data: shapeTask(populated) });
   } catch (error) {
     sendError(res, error);
   }

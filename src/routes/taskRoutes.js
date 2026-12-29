@@ -29,6 +29,7 @@ import {
   getReworkIdPreview,
   updateChecklistItem,
   addTaskComment,
+  setOverdueReason,
 } from "../controllers/taskController.js";
 import { getMonthlyProgress, updateMonthlyChecklist, updateMonthlyProgress } from "../controllers/monthlyTaskController.js";
 import { requirePermission, requireAnyPermission } from "../middleware/permissionMiddleware.js";
@@ -94,6 +95,7 @@ router.delete("/:id/subtasks/:subId", canView, deleteSubtask);
 
 // ==================== COMMENTS (assignee ↔ assigner) ====================
 router.post("/:id/comments", canView, addTaskComment);
+router.put("/:id/overdue-reason", canView, setOverdueReason); // why a late task is late (given once)
 
 // ==================== CHECKLIST ====================
 // tick / answer a row — assignee, the row's employee or the task's creator (checked in the controller)

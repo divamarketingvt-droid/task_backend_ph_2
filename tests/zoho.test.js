@@ -255,6 +255,56 @@ describe("Zoho task endpoints", () => {
     else assert.equal(m.status, 403);
   });
 
+  test("changing the assignee from the Zoho tab keeps the named assigner", async () => {
+    const mk = async (description) => (await call("POST", "/api/tasks", { token: J.super, json: { name: "Tab edit", description, assignedUser: String(U.userA._id) } })).data.data.id;
+    const put = async (id, json, token = J.super) => {
+      const r = await call("PUT", `/api/tasks/${id}`, { token, json });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return r.data.data;
+    };
+    const line = "Task assigned by: Manager A";
+    const id = await mk(line);
+    let t = await put(id, { assignedUser: String(U.mgrA._id), description: line });
+    assert.deepEqual([t.assignedUser, t.assignedByName], ["Manager A", "Manager A"]);
+    t = await put(id, { assignedUser: String(U.userA._id), description: "line removed" });
+    assert.deepEqual([t.assignedUser, t.assignedByName], ["Worker A", "Manager A"]);
+    // no line → the signed-in person, as before; an Admin in the app is always shown as himself
+    assert.equal((await put(await mk("plain"), { assignedUser: String(U.mgrA._id) })).assignedByName, "Root");
+    assert.equal((await put(await mk(line), { assignedUser: String(U.mgrA._id) }, J.adminA)).assignedByName, "Admin A");
+  });
+
+  test("overdue reason: saved on its own, once, then the late task can go to Review", async () => {
+    const Task = mongoose.model("Task");
+    const mk = (o = {}) => Task.create({ name: "Late", assignedTo: U.userA._id, assignedBy: U.adminA._id, admin_id: U.adminA._id, status: "In Progress", dueDate: new Date("2020-01-01"), ...o });
+    const give = (id, overdueReason, token = J.userA, url = "/api/tasks") => call("PUT", `${url}/${id}/overdue-reason`, { token, json: { overdueReason } });
+    const late = await mk();
+
+    assert.equal((await call("PATCH", `/api/tasks/${late._id}/status`, { token: J.userA, json: { status: "Review" } })).data.code, "OVERDUE_REASON_REQUIRED");
+    for (const v of ["", " a ", 5, null, { x: 1 }]) assert.equal((await give(late._id, v)).status, 400);
+    assert.equal((await give(late._id, "other org", J.userB)).status, 404);
+    assert.equal((await give("nope", "bad id here")).status, 400);
+
+    const ok = await give(late._id, "Waiting for documents");
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(ok.data.data.overdueReason.text, "Waiting for documents");
+    assert.equal(ok.data.data.overdueReason.byName, "Worker A");
+    assert.equal(ok.data.data.status, "In Progress");
+    assert.equal((await give(late._id, "Another reason")).data.code, "OVERDUE_REASON_EXISTS");
+    assert.equal((await call("PATCH", `/api/tasks/${late._id}/status`, { token: J.userA, json: { status: "Review" } })).status, 200);
+
+    assert.equal((await give((await mk({ dueDate: new Date("2099-01-01") }))._id, "not late")).data.code, "NOT_OVERDUE");
+    assert.equal((await give((await mk({ status: "Completed" }))._id, "finished")).data.code, "NOT_OVERDUE");
+
+    // API key: both ways work, a read-only key cannot
+    const a = await mk();
+    assert.equal((await give(a._id, "From Zoho", K.aReadOnly, "/api/zoho/tasks")).status, 403);
+    assert.equal((await give(a._id, "From Zoho", K.a, "/api/zoho/tasks")).status, 200);
+    const b = await mk();
+    const st = await call("PATCH", `/api/zoho/tasks/${b._id}/status`, { token: K.a, json: { status: "Review", overdueReason: "With status" } });
+    assert.equal(st.status, 200, JSON.stringify(st.data));
+    assert.equal((await Task.findById(b._id)).overdueReason.text, "With status");
+  });
+
   test("fixZohoAssignedBy corrects old tasks: preview changes nothing, apply does", async () => {
     const { fixZohoAssignedBy } = await import("../src/scripts/fixZohoAssignedBy.js");
     const Task = mongoose.model("Task");

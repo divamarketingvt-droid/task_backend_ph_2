@@ -24,6 +24,7 @@ import {
   updateTask,
   updateTaskStatus,
   resolveImportAssigner,
+  setOverdueReason,
 } from "../controllers/taskController.js";
 import { getAllUsers } from "../controllers/userController.js";
 import { listDepartments } from "./departmentRoutes.js";
@@ -117,6 +118,7 @@ const validateStatus = (req, res, next) => {
   const rules = {
     status: (v) => TASK_STATUSES.includes(v) || `status must be one of: ${TASK_STATUSES.join(", ")}`,
     note: (v) => isStr(v, 2000) || "note must be text, at most 2000 characters",
+    overdueReason: (v) => isStr(v, 1000, 3) || "overdueReason must be text, 3–1000 characters",
     score: (v) => (Number.isInteger(v) && v >= 1 && v <= 10) || "score must be a whole number 1–10",
   };
   const errors = checkFields(req.body, rules);
@@ -211,6 +213,8 @@ router.get("/tasks/:id", ...tasksRead, validId, getTaskById);
 router.post("/tasks", requireTokenScope("tasks:write"), requirePermission("tasks", "create"), requireJson, validateCreate, attachAssigner, createTask);
 router.put("/tasks/:id", requireTokenScope("tasks:write"), requirePermission("tasks", "edit"), validId, requireJson, validateUpdate, attachAssigner, updateTask);
 router.patch("/tasks/:id/status", requireTokenScope("tasks:write"), requirePermission("tasks", "view"), validId, requireJson, validateStatus, updateTaskStatus);
+
+router.put("/tasks/:id/overdue-reason", requireTokenScope("tasks:write"), requirePermission("tasks", "view"), validId, requireJson, setOverdueReason);
 
 router.get("/users", requireTokenScope("users:read"), requirePermission("users", "view"), slimUsers, getAllUsers);
 router.get("/departments", requireTokenScope("departments:read"), listDepartments);
